@@ -1,0 +1,26 @@
+{
+  "server": {
+    "port": 3000
+  },
+  "alibaba": {
+    "appKey": "8900788",
+    "appSecret": "HpPDi5Yp3Wh",
+    "accessToken": "e8627ec1-c361-4f61-88b5-589af515fa65",
+    "apiUrl": "https://gw.open.1688.com/openapi"
+  },
+  "pricing": {
+    "defaultMarkup": 3.0,
+    "shippingBuffer": 5.0,
+    "currency": "USD"
+  },
+  "rpa": {
+    "headless": true,
+    "slowMo": 100,
+    "timeout": 30000,
+    "proxy": "127.0.0.1:7890"
+  },
+  "ai": {
+    "minFilterScore": 60,
+    "maxCompetitors": 50
+  }
+}

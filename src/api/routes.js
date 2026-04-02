@@ -1,0 +1,563 @@
+/**
+ * API 路由定义
+ *
+ * 端点：
+ * - GET  /api/health                 - 健康检查
+ * - GET  /api/products/search        - 搜索1688商品（带AI评分）
+ * - GET  /api/products/:id           - 商品详情
+ * - POST /api/products/image-search  - 图片搜索
+ * - POST /api/review/add             - 加入审核队列
+ * - GET  /api/review/list            - 审核队列列表（含定价）
+ * - POST /api/review/dismiss         - 标记不感兴趣
+ * - POST /api/products/:id/approve   - 通过商品
+ * - POST /api/products/:id/skip      - 跳过商品
+ * - GET  /api/stats/review           - 审核统计数据
+ * - GET  /api/rules                  - 获取过滤规则
+ * - POST /api/rules                  - 保存过滤规则
+ */
+
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const router = express.Router();
+const alibaba = require('./alibaba');
+const rpa1688 = require('../rpa/alibaba1688');
+const browserManager = require('../rpa/browserManager');
+const { filterProducts } = require('../ai/filter');
+const { calculatePricing } = require('../ai/pricing');
+const { getDb, saveToFile } = require('../db/database');
+const logger = require('../utils/logger');
+
+// 健康检查
+router.get('/health', async (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// 搜索进度
+router.get('/search/progress', (req, res) => {
+  res.json(browserManager.getProgress());
+});
+
+// 浏览器状态
+router.get('/browser/status', (req, res) => {
+  res.json(browserManager.getStatus());
+});
+
+// 启动浏览器（防重复）
+router.post('/browser/launch', async (req, res) => {
+  try {
+    const status = browserManager.getStatus();
+    if (status.connected) {
+      return res.json({ success: true, message: '浏览器已在运行' });
+    }
+    await browserManager.launch();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('启动浏览器失败', err);
+    res.status(500).json({ error: '启动浏览器失败: ' + err.message });
+  }
+});
+
+// 搜索商品（RPA有头浏览器，失败返回错误信息）
+router.get('/products/search', async (req, res) => {
+  try {
+    const { keyword, page = 1, source } = req.query;
+    const searchKw = keyword || '饰品';
+
+    let result;
+
+    if (source === 'api') {
+      result = await alibaba.searchProducts(searchKw, { page: Number(page) });
+    } else if (source === 'mock') {
+      result = alibaba.mockFallback(searchKw);
+    } else {
+      // RPA搜索(90秒超时)
+      browserManager.setProgress(1, 'running', '正在启动搜索引擎...');
+      const rpaPromise = rpa1688.searchProducts(searchKw, { page: Number(page) });
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('RPA超时(90s)')), 90000)
+      );
+      result = await Promise.race([rpaPromise, timeoutPromise]);
+      if (!result.items || result.items.length === 0) throw new Error('RPA返回空结果');
+      result._source = 'rpa';
+    }
+
+    // Step 5: AI评分
+    browserManager.setProgress(5, 'running', 'AI正在评估商品...');
+
+    const rules = loadRules(1);
+    console.log('[筛选] 当前规则:', JSON.stringify(rules));
+
+    // 硬性过滤：价格区间 + 最低销量
+    let filtered = result.items || [];
+    const beforeCount = filtered.length;
+    if (rules.minPrice != null) filtered = filtered.filter(p => p.price >= rules.minPrice);
+    if (rules.maxPrice != null) filtered = filtered.filter(p => p.price <= rules.maxPrice);
+    if (rules.minSales != null && rules.minSales > 0) filtered = filtered.filter(p => (p.sales || 0) >= rules.minSales);
+    console.log(`[筛选] 过滤前: ${beforeCount} 条, 过滤后: ${filtered.length} 条`);
+
+    const scored = filterProducts(filtered, rules);
+    const reviewedIds = getReviewedProductIds();
+    const dismissedIds = getDismissedProductIds();
+
+    const items = scored
+      .filter(p => !dismissedIds.has(p.id))
+      .map(p => ({ ...p, inReview: reviewedIds.has(p.id) }));
+
+    browserManager.setProgress(5, 'done', `找到 ${items.length} 个商品`);
+
+    res.json({
+      total: result.total || items.length,
+      page: Number(page),
+      source: result._source || 'unknown',
+      items,
+      stats: {
+        total: items.length,
+        recommended: items.filter(p => p.recommended).length,
+      },
+    });
+  } catch (err) {
+    browserManager.setProgress(0, 'error', '搜索失败: ' + err.message);
+    logger.error('搜索商品失败', err);
+
+    // 浏览器未启动
+    if (err.needBrowser) {
+      return res.json({
+        error: true,
+        message: '请先点击右上角"启动1688"按钮启动浏览器',
+        needBrowser: true,
+      });
+    }
+    // 验证码/拦截错误：返回明确提示
+    if (err.needVerification || /验证|拦截|登录/.test(err.message)) {
+      return res.json({
+        error: true,
+        message: '请在1688浏览器中完成验证，然后重新搜索',
+        needVerification: true,
+      });
+    }
+    // 其他错误
+    res.json({ error: true, message: '搜索失败: ' + err.message });
+  }
+});
+
+// 首页推荐流（RPA）
+router.get('/recommend', async (req, res) => {
+  try {
+    let result;
+    try {
+      const rpaP = rpa1688.getRecommendations();
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('推荐RPA超时(60s)')), 60000));
+      result = await Promise.race([rpaP, timeout]);
+      if (!result.items || result.items.length === 0) throw new Error('推荐空结果');
+    } catch (err) {
+      logger.warn(`RPA推荐失败: ${err.message}，使用Mock`);
+      result = alibaba.mockFallback('');
+    }
+
+    const rules = loadRules(1);
+    const scored = filterProducts(result.items || [], rules);
+
+    res.json({
+      total: scored.length,
+      items: scored,
+      stats: {
+        total: scored.length,
+        recommended: scored.filter(p => p.recommended).length,
+      },
+    });
+  } catch (err) {
+    logger.error('推荐获取失败', err);
+    res.status(500).json({ error: '获取推荐失败' });
+  }
+});
+
+// 商品详情
+router.get('/products/:id', async (req, res) => {
+  try {
+    const product = await alibaba.getProductDetail(req.params.id);
+    if (!product) return res.status(404).json({ error: '商品不存在' });
+    res.json(product);
+  } catch (err) {
+    logger.error('获取详情失败', err);
+    res.status(500).json({ error: '获取详情失败' });
+  }
+});
+
+// 图片搜索
+router.post('/products/image-search', async (req, res) => {
+  try {
+    const { imageUrl } = req.body;
+    if (!imageUrl) return res.status(400).json({ error: '缺少 imageUrl' });
+    const result = await alibaba.searchByImage(imageUrl);
+    res.json(result);
+  } catch (err) {
+    logger.error('图片搜索失败', err);
+    res.status(500).json({ error: '图片搜索失败' });
+  }
+});
+
+// 加入审核队列
+router.post('/review/add', (req, res) => {
+  try {
+    const { product } = req.body;
+    if (!product || !product.id) return res.status(400).json({ error: '缺少商品数据' });
+
+    const db = getDb();
+    const existing = db.exec('SELECT id FROM products WHERE source = ?', ['1688_' + product.id]);
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      return res.json({ success: true, message: '商品已在审核队列中' });
+    }
+
+    db.run(
+      `INSERT INTO products (source, source_url, title, image_url, cost_price, status, filter_score)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      ['1688_' + product.id, product.sourceUrl, product.title, product.imageUrl, product.price, product.filterScore || 0]
+    );
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('加入审核队列失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 审核队列列表（含多市场定价）
+router.get('/review/list', (req, res) => {
+  try {
+    const db = getDb();
+    const result = db.exec("SELECT * FROM products WHERE status = 'pending' ORDER BY filter_score DESC");
+    const items = sqlResultToArray(result);
+
+    // 附加定价信息
+    const withPricing = items.map(item => ({
+      ...item,
+      pricing: calculatePricing(item.cost_price || 0),
+    }));
+
+    res.json({ items: withPricing });
+  } catch (err) {
+    logger.error('获取审核列表失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 标记不感兴趣
+router.post('/review/dismiss', (req, res) => {
+  try {
+    const { productId } = req.body;
+    if (!productId) return res.status(400).json({ error: '缺少 productId' });
+
+    const db = getDb();
+    db.run("UPDATE products SET status = 'rejected' WHERE source LIKE ?", ['%' + productId + '%']);
+
+    const existing = db.exec("SELECT id FROM products WHERE source LIKE ?", ['%' + productId + '%']);
+    if (existing.length === 0 || existing[0].values.length === 0) {
+      db.run(
+        "INSERT INTO products (source, source_url, title, image_url, cost_price, status, filter_score) VALUES (?, '', 'dismissed', '', 0, 'rejected', 0)",
+        ['dismissed_' + productId]
+      );
+    }
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('标记不感兴趣失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 通过商品
+router.post('/products/:id/approve', (req, res) => {
+  try {
+    const productId = Number(req.params.id);
+    const db = getDb();
+
+    db.run("UPDATE products SET status = 'approved' WHERE id = ?", [productId]);
+    saveToFile();
+
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('通过商品失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 跳过商品
+router.post('/products/:id/skip', (req, res) => {
+  try {
+    const productId = Number(req.params.id);
+    const db = getDb();
+
+    db.run("UPDATE products SET status = 'skipped' WHERE id = ?", [productId]);
+    saveToFile();
+
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('跳过商品失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 审核统计
+router.get('/stats/review', (req, res) => {
+  try {
+    const db = getDb();
+    const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+
+    const pendingResult = db.exec("SELECT COUNT(*) as c FROM products WHERE status = 'pending'");
+    const pending = pendingResult.length > 0 ? pendingResult[0].values[0][0] : 0;
+
+    const approvedResult = db.exec(
+      "SELECT COUNT(*) as c FROM products WHERE status = 'approved' AND date(created_at) = ?",
+      [today]
+    );
+    const approved = approvedResult.length > 0 ? approvedResult[0].values[0][0] : 0;
+
+    const skippedResult = db.exec(
+      "SELECT COUNT(*) as c FROM products WHERE status = 'skipped' AND date(created_at) = ?",
+      [today]
+    );
+    const skipped = skippedResult.length > 0 ? skippedResult[0].values[0][0] : 0;
+
+    const total = approved + skipped;
+    const passRate = total > 0 ? Math.round((approved / total) * 100) : 0;
+
+    res.json({ pending, approved, skipped, passRate });
+  } catch (err) {
+    logger.error('获取审核统计失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 上品列表（approved + listing 状态的商品，含定价）
+router.get('/listing/list', (req, res) => {
+  try {
+    const db = getDb();
+    const result = db.exec(
+      "SELECT * FROM products WHERE status IN ('approved', 'listing', 'listed') ORDER BY id DESC"
+    );
+    const items = sqlResultToArray(result);
+    const withPricing = items.map(item => ({
+      ...item,
+      pricing: calculatePricing(item.cost_price || 0),
+    }));
+    res.json({ items: withPricing });
+  } catch (err) {
+    logger.error('获取上品列表失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 一键上品：批量将 approved 改为 listing
+router.post('/listing/start', (req, res) => {
+  try {
+    const { markets } = req.body; // e.g. ['MY','TH','SG']
+    const db = getDb();
+
+    // 获取所有 approved 商品
+    const result = db.exec("SELECT id FROM products WHERE status = 'approved'");
+    const ids = result.length > 0 ? result[0].values.map(r => r[0]) : [];
+
+    if (ids.length === 0) {
+      return res.json({ success: true, count: 0 });
+    }
+
+    // 批量更新状态为 listing
+    const placeholders = ids.map(() => '?').join(',');
+    db.run(`UPDATE products SET status = 'listing' WHERE id IN (${placeholders})`, ids);
+    saveToFile();
+
+    res.json({ success: true, count: ids.length, markets: markets || ['MY', 'TH', 'SG'] });
+  } catch (err) {
+    logger.error('一键上品失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 模拟上品完成（将 listing 改为 listed）
+router.post('/listing/complete', (req, res) => {
+  try {
+    const db = getDb();
+    db.run("UPDATE products SET status = 'listed' WHERE status = 'listing'");
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('上品完成更新失败', err);
+    res.status(500).json({ error: '操作失败' });
+  }
+});
+
+// 获取过滤规则
+router.get('/rules', (req, res) => {
+  try {
+    const rules = loadRules(1);
+    res.json(rules);
+  } catch (err) {
+    logger.error('获取规则失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 保存过滤规则
+router.post('/rules', (req, res) => {
+  try {
+    const { ruleName, minPrice, maxPrice, minSales, categories, keywords, maxCompetitors, threshold } = req.body;
+    const db = getDb();
+
+    const existing = db.exec('SELECT id FROM filter_rules WHERE user_id = 1');
+    // 先确保threshold列存在（兼容旧数据库）
+    try { db.run('ALTER TABLE filter_rules ADD COLUMN threshold INTEGER DEFAULT 60'); } catch {}
+
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      db.run(
+        `UPDATE filter_rules SET
+          rule_name = ?, min_price = ?, max_price = ?, min_sales = ?,
+          categories = ?, keywords = ?, max_competitors = ?, threshold = ?
+         WHERE user_id = 1`,
+        [
+          ruleName || '默认规则',
+          minPrice ?? null, maxPrice ?? null, minSales ?? null,
+          JSON.stringify(categories || []),
+          JSON.stringify(keywords || []),
+          maxCompetitors ?? 50,
+          threshold ?? 60,
+        ]
+      );
+    } else {
+      const userExists = db.exec('SELECT id FROM users WHERE id = 1');
+      if (userExists.length === 0 || userExists[0].values.length === 0) {
+        db.run("INSERT INTO users (id, username, password_hash) VALUES (1, 'default', 'none')");
+      }
+
+      db.run(
+        `INSERT INTO filter_rules (user_id, rule_name, min_price, max_price, min_sales, categories, keywords, max_competitors, threshold)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ruleName || '默认规则',
+          minPrice ?? null, maxPrice ?? null, minSales ?? null,
+          JSON.stringify(categories || []),
+          JSON.stringify(keywords || []),
+          maxCompetitors ?? 50,
+          threshold ?? 60,
+        ]
+      );
+    }
+    saveToFile();
+
+    const saved = loadRules(1);
+    console.log('[规则] 已保存:', JSON.stringify(saved));
+    res.json({ success: true, rules: saved });
+  } catch (err) {
+    logger.error('保存规则失败', err);
+    res.status(500).json({ error: '保存失败' });
+  }
+});
+
+// ===== 辅助函数 =====
+
+function loadRules(userId) {
+  try {
+    const db = getDb();
+    const result = db.exec('SELECT * FROM filter_rules WHERE user_id = ? LIMIT 1', [userId]);
+    if (result.length === 0 || result[0].values.length === 0) return {};
+    const row = sqlRowToObject(result[0]);
+    return {
+      minPrice: row.min_price,
+      maxPrice: row.max_price,
+      minSales: row.min_sales,
+      categories: row.categories ? JSON.parse(row.categories) : [],
+      keywords: row.keywords ? JSON.parse(row.keywords) : [],
+      maxCompetitors: row.max_competitors,
+      threshold: row.threshold ?? 60,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function getReviewedProductIds() {
+  try {
+    const db = getDb();
+    const result = db.exec("SELECT source FROM products WHERE status = 'pending'");
+    const ids = new Set();
+    if (result.length > 0) {
+      result[0].values.forEach(row => {
+        ids.add(row[0].replace('1688_', ''));
+      });
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
+function getDismissedProductIds() {
+  try {
+    const db = getDb();
+    const result = db.exec("SELECT source FROM products WHERE status IN ('rejected', 'skipped')");
+    const ids = new Set();
+    if (result.length > 0) {
+      result[0].values.forEach(row => {
+        ids.add(row[0].replace('1688_', '').replace('dismissed_', ''));
+      });
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
+function sqlResultToArray(result) {
+  if (!result || result.length === 0) return [];
+  const { columns, values } = result[0];
+  return values.map(row => {
+    const obj = {};
+    columns.forEach((col, i) => { obj[col] = row[i]; });
+    return obj;
+  });
+}
+
+function sqlRowToObject(result) {
+  const { columns, values } = result;
+  if (values.length === 0) return null;
+  const obj = {};
+  columns.forEach((col, i) => { obj[col] = values[0][i]; });
+  return obj;
+}
+
+// 图片代理（绕过防盗链）
+router.get('/proxy-image', async (req, res) => {
+  const { url } = req.query;
+  if (!url) return res.sendFile(path.join(__dirname, '../../public/images/placeholder.svg'));
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        'Referer': 'https://www.1688.com/',
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) throw new Error(resp.status);
+    const ct = resp.headers.get('content-type') || 'image/jpeg';
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    const buffer = await resp.arrayBuffer();
+    res.send(Buffer.from(buffer));
+  } catch {
+    res.sendFile(path.join(__dirname, '../../public/images/placeholder.svg'));
+  }
+});
+
+// 本地图片
+router.get('/local-image/:productId', (req, res) => {
+  const imgPath = path.join(__dirname, '../../public/images/products', req.params.productId + '.jpg');
+  if (fs.existsSync(imgPath)) {
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(imgPath);
+  } else {
+    res.sendFile(path.join(__dirname, '../../public/images/placeholder.svg'));
+  }
+});
+
+module.exports = router;
