@@ -9,6 +9,7 @@
  */
 
 const config = require('../../config/default.json');
+const vision = require('./vision');
 
 // 各维度权重（总和 = 1.0）
 const WEIGHTS = {
@@ -164,4 +165,41 @@ function scoreKeywordMatch(title, keywords) {
   return 10;
 }
 
-module.exports = { scoreProduct, filterProducts };
+/**
+ * 综合评分：视觉AI(60%) + 规则引擎(40%)
+ */
+async function calculateCombinedScore(product) {
+  const { score: ruleScore } = scoreProduct(product);
+
+  let visionResult = null;
+  if (product.imageUrl && product.imageUrl.startsWith('http')) {
+    visionResult = await vision.analyzeProductImage(
+      product.imageUrl,
+      product.title || '',
+      product.category || '时尚配饰'
+    );
+  }
+
+  if (visionResult && visionResult.totalScore) {
+    const combinedScore = Math.round(visionResult.totalScore * 0.6 + ruleScore * 0.4);
+    return {
+      totalScore: combinedScore,
+      ruleScore: ruleScore,
+      visionScore: visionResult.totalScore,
+      visionDetail: visionResult.scores,
+      recommendation: visionResult.recommendation,
+      summary: visionResult.summary
+    };
+  }
+
+  return {
+    totalScore: ruleScore,
+    ruleScore: ruleScore,
+    visionScore: null,
+    visionDetail: null,
+    recommendation: null,
+    summary: null
+  };
+}
+
+module.exports = { scoreProduct, filterProducts, calculateCombinedScore };

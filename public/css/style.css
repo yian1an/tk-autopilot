@@ -1648,3 +1648,85 @@ body::before {
   margin-bottom: 24px;
   line-height: 1.6;
 }
+
+/* --- Vision Score Badge Colors --- */
+.ai-score.vision-gold {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #fff;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);
+}
+.ai-score.vision-blue {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  color: #fff;
+}
+.ai-score.vision-gray {
+  background: var(--bg-card);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+.ai-score .score-rec {
+  font-size: 9px;
+  opacity: 0.85;
+  margin-top: 1px;
+}
+.ai-score.score-loading {
+  animation: score-pulse 1.5s ease-in-out infinite;
+}
+@keyframes score-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+/* --- Vision Detail (in card body) --- */
+.vision-detail {
+  margin: 8px 0;
+  padding: 8px;
+  background: var(--bg-input);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.vision-dim {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+.vision-dim:last-of-type {
+  margin-bottom: 0;
+}
+.vision-dim-label {
+  width: 65px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  text-align: right;
+}
+.vision-dim-bar {
+  flex: 1;
+  height: 6px;
+  background: var(--bg-secondary);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.vision-dim-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-purple));
+  transition: width 0.4s ease;
+}
+.vision-dim-val {
+  width: 18px;
+  flex-shrink: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-family: var(--font-mono);
+  text-align: right;
+}
+.vision-summary {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}

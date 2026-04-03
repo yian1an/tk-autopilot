@@ -22,5 +22,10 @@
   "ai": {
     "minFilterScore": 60,
     "maxCompetitors": 50
+  },
+  "qwen": {
+    "apiKey": "sk-32886be30bbe4a35bfe6344865cc04c2",
+    "model": "qwen3-vl-flash",
+    "apiUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
   }
 }

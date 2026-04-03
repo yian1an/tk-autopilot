@@ -198,7 +198,8 @@ const PROGRESS_STEPS = [
   '正在搜索商品',
   '正在加载结果',
   '正在分析数据',
-  'AI正在评估商品',
+  '规则筛选完成',
+  'AI视觉评估中...',
 ];
 
 function renderProgressPanel(listEl) {
@@ -215,7 +216,7 @@ function renderProgressPanel(listEl) {
 }
 
 function updateProgressStep(step, status, message) {
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 6; i++) {
     const el = document.getElementById('pstep-' + i);
     if (!el) continue;
     const icon = el.querySelector('.step-icon');
@@ -300,9 +301,54 @@ async function doSearch() {
     discoverState.stats = data.stats || {};
     discoverState.source = data.source || '';
     renderProducts();
+
+    // 异步触发视觉AI评分（不阻塞搜索结果展示）
+    if (discoverState.products.length > 0) {
+      triggerVisionScoring(pollTimer);
+    }
+    return; // pollTimer由triggerVisionScoring管理
   } catch (err) {
     clearInterval(pollTimer);
     if (listEl) listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>搜索失败，请稍后重试</p></div>';
+  }
+  discoverState.loading = false;
+}
+
+async function triggerVisionScoring(pollTimer) {
+  const items = discoverState.products
+    .filter(p => p.imageUrl && p.imageUrl.startsWith('http'))
+    .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: p.category }));
+
+  if (items.length === 0) {
+    clearInterval(pollTimer);
+    discoverState.loading = false;
+    return;
+  }
+
+  try {
+    const data = await apiRequest('/vision-score-batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    });
+    clearInterval(pollTimer);
+
+    if (data.success && data.results) {
+      data.results.forEach(r => {
+        const product = discoverState.products.find(p => p.id === r.id);
+        if (product && r.score) {
+          product.visionScore = r.score.totalScore;
+          product.visionDetail = r.score.scores;
+          product.visionSummary = r.score.summary;
+          product.visionRecommendation = r.score.recommendation;
+          // 综合评分：视觉60% + 规则40%
+          product.combinedScore = Math.round(r.score.totalScore * 0.6 + (product.filterScore || 0) * 0.4);
+        }
+      });
+      renderProducts();
+    }
+  } catch (err) {
+    clearInterval(pollTimer);
+    console.error('视觉评分失败:', err);
   }
   discoverState.loading = false;
 }
@@ -344,16 +390,51 @@ function renderProducts() {
 }
 
 function renderProductCard(product, index) {
-  const scoreClass = product.filterScore >= 75 ? 'high' : product.filterScore >= 50 ? 'medium' : 'low';
+  const hasVision = product.visionScore != null;
+  const displayScore = hasVision ? product.combinedScore : product.filterScore;
+  const scoreColorClass = hasVision
+    ? (displayScore >= 80 ? 'vision-gold' : displayScore >= 60 ? 'vision-blue' : 'vision-gray')
+    : (product.filterScore >= 75 ? 'high' : product.filterScore >= 50 ? 'medium' : 'low');
   const cardClass = [
     'product-card',
     product.recommended ? 'recommended' : '',
     product.inReview ? 'in-review' : ''
   ].filter(Boolean).join(' ');
 
-  // 优先用原始URL直连（1688图片不需要referer），本地图片仅作降级
   const imgSrc = product.imageUrl || '';
   const origUrl = product.imageUrl || '';
+
+  // 视觉评分详情
+  let visionDetailHtml = '';
+  if (hasVision && product.visionDetail) {
+    const d = product.visionDetail;
+    const dims = [
+      { label: '颜值', key: 'appearance' },
+      { label: '东南亚适配', key: 'seaFit' },
+      { label: '图片质量', key: 'imageQuality' },
+      { label: '差异化', key: 'uniqueness' },
+      { label: '社交潜力', key: 'socialPotential' },
+    ];
+    visionDetailHtml = `
+      <div class="vision-detail">
+        ${dims.map(dim => {
+          const val = d[dim.key] || 0;
+          return `<div class="vision-dim">
+            <span class="vision-dim-label">${dim.label}</span>
+            <div class="vision-dim-bar"><div class="vision-dim-fill" style="width:${val * 10}%"></div></div>
+            <span class="vision-dim-val">${val}</span>
+          </div>`;
+        }).join('')}
+        ${product.visionSummary ? `<div class="vision-summary">${product.visionSummary}</div>` : ''}
+      </div>`;
+  }
+
+  // 评分徽章
+  const recLabel = product.visionRecommendation
+    ? `<div class="score-rec">${product.visionRecommendation}</div>` : '';
+  const scoreBadge = hasVision
+    ? `<div class="ai-score ${scoreColorClass}">${displayScore}${recLabel}</div>`
+    : `<div class="ai-score ${scoreColorClass} score-loading">${displayScore}</div>`;
 
   return `
     <div class="${cardClass}" style="animation-delay:${index * 0.05}s" data-id="${product.id}">
@@ -362,26 +443,27 @@ function renderProductCard(product, index) {
              referrerPolicy="no-referrer" crossOrigin="anonymous"
              data-original-url="${origUrl}" data-product-id="${product.id}" data-retry="0"
              onerror="handleImgError(this)">
-        <div class="ai-score ${scoreClass}">${product.filterScore}</div>
-        ${product.recommended ? '<div class="recommend-tag">AI\u63A8\u8350</div>' : ''}
+        ${scoreBadge}
+        ${product.recommended ? '<div class="recommend-tag">AI推荐</div>' : ''}
       </div>
       <div class="card-body">
         <div class="card-title">${product.title}</div>
         <div class="card-price"><span class="currency">\u00A5</span>${product.price.toFixed(2)}</div>
         <div class="card-meta">
-          <span class="sales">\u6708\u9500 ${formatSales(product.sales)}</span>
+          <span class="sales">月销 ${formatSales(product.sales)}</span>
           <span>\u2B50 ${product.rating}</span>
         </div>
         <div class="card-supplier">${product.supplierName}</div>
+        ${visionDetailHtml}
         <div class="card-tags">
           ${(product.tags || []).map(t => `<span class="card-tag">${t}</span>`).join('')}
         </div>
         <div class="card-actions">
           <button class="btn btn-add ${product.inReview ? 'added' : ''}" data-id="${product.id}"
                   ${product.inReview ? 'disabled' : ''}>
-            ${product.inReview ? '\u5DF2\u52A0\u5165' : '+ \u52A0\u5165\u5BA1\u6838'}
+            ${product.inReview ? '已加入' : '+ 加入审核'}
           </button>
-          <button class="btn btn-dismiss" data-id="${product.id}" title="\u4E0D\u611F\u5174\u8DA3">\u2715</button>
+          <button class="btn btn-dismiss" data-id="${product.id}" title="不感兴趣">\u2715</button>
         </div>
       </div>
     </div>

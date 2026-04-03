@@ -1,0 +1,103 @@
+const axios = require('axios');
+const config = require('../../config/default.json');
+
+const API_KEY = config.qwen.apiKey;
+const API_URL = config.qwen.apiUrl;
+const MODEL = config.qwen.model;
+
+/**
+ * 下载图片并转为base64 data URL
+ * 1688/alicdn有防盗链，Qwen API无法直接下载，需要我们代理下载
+ */
+async function imageToBase64(url) {
+  const resp = await axios.get(url, {
+    responseType: 'arraybuffer',
+    timeout: 15000,
+    maxRedirects: 5,
+    headers: {
+      'Referer': 'https://www.1688.com/',
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+    },
+    // 走HTTP代理
+    proxy: {
+      protocol: 'http',
+      host: '127.0.0.1',
+      port: 7890,
+    },
+  });
+  const base64 = Buffer.from(resp.data).toString('base64');
+  const contentType = resp.headers['content-type'] || 'image/jpeg';
+  return `data:${contentType};base64,${base64}`;
+}
+
+async function analyzeProductImage(imageUrl, productTitle, category) {
+  try {
+    console.log('[视觉AI] 开始评估:', productTitle.slice(0, 30));
+
+    // 先下载图片转base64，绕过防盗链
+    let imgContent;
+    try {
+      imgContent = await imageToBase64(imageUrl);
+    } catch (dlErr) {
+      console.error('[视觉AI] 图片下载失败:', dlErr.message);
+      return null;
+    }
+
+    const response = await axios.post(API_URL, {
+      model: MODEL,
+      messages: [
+        {
+          role: 'system',
+          content: `你是一个东南亚跨境电商选品专家，专门评估时尚配饰（手镯、耳环、项链、发饰、手机链等）的外观是否适合东南亚市场（马来西亚、泰国、新加坡）。
+
+你需要从以下5个维度评分（每项1-10分）：
+1. 颜值吸引力：整体外观是否好看、精致、有质感
+2. 东南亚适配度：配色、风格是否符合东南亚消费者审美（偏好：金色、彩色、夸张款式、民族风、可爱风）
+3. 图片质量：商品图拍摄是否清晰、背景干净、展示到位
+4. 差异化：款式是否有特色，不是烂大街的基础款
+5. 社交媒体潜力：这个商品放在TikTok上是否容易吸引点击
+
+totalScore的计算方式：5个维度分数相加 × 2，满分100分。
+
+请严格按以下JSON格式返回，不要返回任何其他内容，不要用markdown代码块包裹：
+{"scores":{"appearance":8,"seaFit":7,"imageQuality":9,"uniqueness":6,"socialPotential":8},"totalScore":76,"summary":"一句话总结","recommendation":"推荐/观望/不推荐"}`
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'image_url',
+              image_url: { url: imgContent }
+            },
+            {
+              type: 'text',
+              text: `商品标题：${productTitle}\n品类：${category || '时尚配饰'}\n请评估这个商品。`
+            }
+          ]
+        }
+      ],
+      max_tokens: 500
+    }, {
+      headers: {
+        'Authorization': `Bearer ${API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 30000,
+      proxy: false
+    });
+
+    const content = response.data.choices[0].message.content;
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const result = JSON.parse(jsonMatch[0]);
+      console.log('[视觉AI] 评分完成:', productTitle.slice(0, 20), '→', result.totalScore, '分,', result.recommendation);
+      return result;
+    }
+    throw new Error('AI返回格式异常: ' + content.slice(0, 100));
+  } catch (error) {
+    console.error('[视觉AI] 评分失败:', error.message);
+    return null;
+  }
+}
+
+module.exports = { analyzeProductImage };

@@ -23,7 +23,8 @@ const router = express.Router();
 const alibaba = require('./alibaba');
 const rpa1688 = require('../rpa/alibaba1688');
 const browserManager = require('../rpa/browserManager');
-const { filterProducts } = require('../ai/filter');
+const { filterProducts, calculateCombinedScore } = require('../ai/filter');
+const vision = require('../ai/vision');
 const { calculatePricing } = require('../ai/pricing');
 const { getDb, saveToFile } = require('../db/database');
 const logger = require('../utils/logger');
@@ -138,6 +139,47 @@ router.get('/products/search', async (req, res) => {
     }
     // 其他错误
     res.json({ error: true, message: '搜索失败: ' + err.message });
+  }
+});
+
+// 单个商品视觉评分
+router.post('/vision-score', async (req, res) => {
+  try {
+    const { imageUrl, title, category } = req.body;
+    if (!imageUrl) return res.json({ success: false, error: '缺少imageUrl' });
+    const score = await vision.analyzeProductImage(imageUrl, title || '', category || '时尚配饰');
+    if (score) {
+      res.json({ success: true, score });
+    } else {
+      res.json({ success: false, error: '视觉评分失败' });
+    }
+  } catch (err) {
+    logger.error('视觉评分失败', err);
+    res.json({ success: false, error: err.message });
+  }
+});
+
+// 批量视觉评分（串行，避免API限流）
+router.post('/vision-score-batch', async (req, res) => {
+  try {
+    const { items } = req.body;
+    if (!items || !items.length) return res.json({ success: true, results: [] });
+
+    const results = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      browserManager.setProgress(6, 'running', `AI视觉评估中... (${i + 1}/${items.length})`);
+      const score = await vision.analyzeProductImage(
+        item.imageUrl || '', item.title || '', item.category || '时尚配饰'
+      );
+      results.push({ id: item.id, score });
+      if (i < items.length - 1) await new Promise(r => setTimeout(r, 500));
+    }
+    browserManager.setProgress(6, 'done', `视觉评估完成 (${results.length}个)`);
+    res.json({ success: true, results });
+  } catch (err) {
+    logger.error('批量视觉评分失败', err);
+    res.json({ success: false, error: err.message });
   }
 });
 
