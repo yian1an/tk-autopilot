@@ -93,6 +93,7 @@ router.get('/miaoshou/status', (req, res) => {
 
 // 保存热销榜页面引用，供找同款复用
 let miaoshouHotPage = null;
+let isFindingSimilar = false;
 
 // 妙手热销商品抓取
 router.post('/miaoshou/hot-products', async (req, res) => {
@@ -115,29 +116,35 @@ router.post('/miaoshou/hot-products', async (req, res) => {
   }
 });
 
-// 妙手批量找同款（长超时）
+// 妙手批量找同款（长超时，全局锁防并发）
 router.post('/miaoshou/batch-find-similar', async (req, res) => {
-  req.setTimeout(600000); // 10分钟超时
+  if (isFindingSimilar) {
+    return res.json({ error: true, message: '找同款正在进行中，请等待完成' });
+  }
+  isFindingSimilar = true;
+  req.setTimeout(600000);
   try {
     const { products } = req.body || {};
     if (!products || products.length === 0) {
+      isFindingSimilar = false;
       return res.json({ success: true, results: [] });
     }
 
-    // 复用热销榜页面（保持筛选状态）
     if (!miaoshouHotPage) {
+      isFindingSimilar = false;
       return res.json({ error: true, message: '请先抓取热销榜' });
     }
 
     try {
       const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
-      // 找同款完成后关闭页面
       if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
       miaoshouHotPage = null;
+      isFindingSimilar = false;
       res.json({ success: true, results });
     } catch (err) {
       if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
       miaoshouHotPage = null;
+      isFindingSimilar = false;
       throw err;
     }
   } catch (err) {
