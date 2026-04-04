@@ -13,6 +13,7 @@ const path = require('path');
 const cors = require('cors');
 const { initDatabase } = require('./src/db/database');
 const browserManager = require('./src/platforms/alibaba1688/browserManager');
+const miaoshouBrowser = require('./src/platforms/miaoshou/browserManager');
 const apiRoutes = require('./src/api/routes');
 const logger = require('./src/utils/logger');
 
@@ -81,9 +82,11 @@ start();
 process.on('SIGINT', async () => {
   logger.info('正在关闭...');
   await browserManager.close();
+  await miaoshouBrowser.closeBrowser();
   process.exit(0);
 });
 process.on('SIGTERM', async () => {
   await browserManager.close();
+  await miaoshouBrowser.closeBrowser();
   process.exit(0);
 });

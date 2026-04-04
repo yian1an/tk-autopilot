@@ -23,7 +23,11 @@ const router = express.Router();
 const alibaba = require('./alibaba');
 const rpa1688 = require('../platforms/alibaba1688/search');
 const browserManager = require('../platforms/alibaba1688/browserManager');
+const miaoshouBrowser = require('../platforms/miaoshou/browserManager');
+const miaoshouHot = require('../platforms/miaoshou/hotProducts');
+const miaoshouSimilar = require('../platforms/miaoshou/findSimilar');
 const progressManager = require('../shared/progressManager');
+const { normalize1688Product, normalizeMiaoshouProduct } = require('../shared/productSchema');
 const { filterProducts, calculateCombinedScore } = require('../ai/filter');
 const vision = require('../ai/vision');
 const aestheticLearning = require('../ai/aestheticLearning');
@@ -47,19 +51,102 @@ router.get('/browser/status', (req, res) => {
   res.json(browserManager.getStatus());
 });
 
-// 启动浏览器（防重复）
+// 启动1688浏览器（防重复，先关闭妙手）
 router.post('/browser/launch', async (req, res) => {
   try {
     const status = browserManager.getStatus();
     if (status.connected) {
       return res.json({ success: true, message: '浏览器已在运行' });
     }
+    // 先关闭妙手浏览器，避免两个浏览器同时运行
+    await miaoshouBrowser.closeBrowser();
     await browserManager.launch();
     res.json({ success: true });
   } catch (err) {
     logger.error('启动浏览器失败', err);
     res.status(500).json({ error: '启动浏览器失败: ' + err.message });
   }
+});
+
+// ===== 妙手平台 API =====
+
+// 启动妙手浏览器（先关闭1688）
+router.post('/miaoshou/launch', async (req, res) => {
+  try {
+    const status = miaoshouBrowser.getStatus();
+    if (status.connected) {
+      return res.json({ success: true, message: '妙手浏览器已在运行' });
+    }
+    await browserManager.close();
+    await miaoshouBrowser.launch();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('启动妙手浏览器失败', err);
+    res.status(500).json({ error: '启动妙手浏览器失败: ' + err.message });
+  }
+});
+
+// 妙手浏览器状态
+router.get('/miaoshou/status', (req, res) => {
+  res.json(miaoshouBrowser.getStatus());
+});
+
+// 妙手热销商品抓取
+router.post('/miaoshou/hot-products', async (req, res) => {
+  try {
+    const { country, rankType, timeRange, maxItems } = req.body || {};
+    const result = await miaoshouHot.fetchHotProducts({ country, rankType, timeRange, maxItems });
+    // 标准化商品数据
+    const items = (result.items || []).map(raw => normalizeMiaoshouProduct(raw));
+    res.json({ success: true, total: items.length, items });
+  } catch (err) {
+    logger.error('妙手热销抓取失败', err);
+    if (err.needBrowser) {
+      return res.json({ error: true, message: '请先启动妙手浏览器并完成登录', needBrowser: true });
+    }
+    res.json({ error: true, message: '抓取失败: ' + err.message });
+  }
+});
+
+// 妙手批量找同款（长超时）
+router.post('/miaoshou/batch-find-similar', async (req, res) => {
+  req.setTimeout(600000); // 10分钟超时
+  try {
+    const { products } = req.body || {};
+    if (!products || products.length === 0) {
+      return res.json({ success: true, results: [] });
+    }
+
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) {
+      return res.json({ error: true, message: '妙手浏览器未连接', needBrowser: true });
+    }
+
+    // 需要一个热销页来操作找同款
+    let hotPage;
+    try {
+      hotPage = await ctx.newPage();
+      await hotPage.goto('https://erp.91miaoshou.com/common/selecting_products_tiktok', {
+        timeout: 60000, waitUntil: 'domcontentloaded'
+      });
+      await new Promise(r => setTimeout(r, 5000));
+
+      const results = await miaoshouSimilar.batchFindSimilar(products, hotPage);
+      await hotPage.close().catch(() => {});
+      res.json({ success: true, results });
+    } catch (err) {
+      if (hotPage) await hotPage.close().catch(() => {});
+      throw err;
+    }
+  } catch (err) {
+    logger.error('批量找同款失败', err);
+    res.json({ error: true, message: '找同款失败: ' + err.message });
+  }
+});
+
+// 妙手进度
+router.get('/miaoshou/progress', (req, res) => {
+  res.json(progressManager.getProgress('miaoshou'));
 });
 
 // 搜索商品（RPA有头浏览器，失败返回错误信息）

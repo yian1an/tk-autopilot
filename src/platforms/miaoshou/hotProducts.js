@@ -55,7 +55,7 @@ module.exports = {
       }
 
       console.log('[妙手选品] 当前URL:', page.url());
-      await page.screenshot({ path: 'debug-miaoshou-step1.png' }).catch(() => {});
+      // step1 loaded
 
       // Step 2: 确认已在TikTok热销页面
       progressManager.setProgress('miaoshou', 2, 'running', '正在进入TikTok热销...');
@@ -65,7 +65,7 @@ module.exports = {
         const menuItem = await page.$('li.J_CommonEchotik, span.J_navBarCommonEchotik');
         if (menuItem) { await menuItem.click(); await sleep(3000); }
       }
-      await page.screenshot({ path: 'debug-miaoshou-step2.png' }).catch(() => {});
+      // step2 loaded
 
       // Step 3: 设置筛选条件
       progressManager.setProgress('miaoshou', 3, 'running', `正在筛选 ${country} - 时尚配件...`);
@@ -95,7 +95,7 @@ module.exports = {
           console.log('[妙手选品] 已选择类目: 时尚配件(备选)');
         } catch {
           console.log('[妙手选品] 类目选择全部失败');
-          await page.screenshot({ path: 'debug-miaoshou-category-fail.png' }).catch(() => {});
+          // category selection failed
         }
       }
 
@@ -120,17 +120,9 @@ module.exports = {
       }
 
       console.log('[妙手选品] 筛选条件已设置');
-      await page.screenshot({ path: 'debug-miaoshou-step3.png' }).catch(() => {});
 
       // 等待数据加载
       await sleep(5000);
-
-      // 保存调试HTML
-      const fs = require('fs');
-      const path = require('path');
-      const debugHtml = await page.content();
-      fs.writeFileSync(path.join(__dirname, '../../../debug-miaoshou-hot.html'), debugHtml);
-      console.log('[妙手选品] 调试HTML已保存, 大小:', debugHtml.length);
 
       // Step 4: 抓取商品列表
       progressManager.setProgress('miaoshou', 4, 'running', '正在抓取热销商品...');
@@ -230,7 +222,7 @@ module.exports = {
       console.log(`[妙手选品] 抓取完成，共 ${allProducts.length} 条商品`);
       progressManager.setProgress('miaoshou', 5, 'done', `抓取完成，共${allProducts.length}条商品`);
 
-      await page.screenshot({ path: 'debug-miaoshou-step4.png' }).catch(() => {});
+      // extraction complete
       await page.close();
       return { total: allProducts.length, items: allProducts };
 

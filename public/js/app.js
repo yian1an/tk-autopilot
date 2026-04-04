@@ -5,7 +5,13 @@
 const API_BASE = '/api';
 
 let activeTab = 'discover';
+let discoverMode = '1688'; // '1688' or 'miaoshou'
 let discoverState = { products: [], loading: false, keyword: '', category: '', stats: {} };
+let miaoshouState = {
+  products: [], loading: false,
+  country: '马来西亚', rankType: '热销榜', timeRange: '天榜',
+  allProducts: [] // raw results before filtering
+};
 let rulesState = { minPrice: '', maxPrice: '', minSales: '', categories: [], keywords: [], threshold: 60, maxCompetitors: '' };
 let reviewBadgeCount = 0;
 
@@ -31,12 +37,20 @@ const TABS = {
 
 // ===== Browser status =====
 let browserConnected = false;
+let miaoshouConnected = false;
 
 async function checkBrowserStatus() {
   try {
-    const data = await apiRequest('/browser/status');
-    browserConnected = data.connected;
-  } catch { browserConnected = false; }
+    const [d1688, dMs] = await Promise.all([
+      apiRequest('/browser/status'),
+      apiRequest('/miaoshou/status'),
+    ]);
+    browserConnected = d1688.connected;
+    miaoshouConnected = dMs.connected;
+  } catch {
+    browserConnected = false;
+    miaoshouConnected = false;
+  }
   updateBrowserUI();
 }
 
@@ -44,25 +58,37 @@ function updateBrowserUI() {
   const dot = document.getElementById('browser-dot');
   const label = document.getElementById('browser-label');
   if (!dot || !label) return;
-  if (browserConnected) {
+  if (miaoshouConnected) {
     dot.className = 'browser-dot connected';
-    label.textContent = '1688已连接';
+    label.textContent = '\u5999\u624B\u5DF2\u8FDE\u63A5';
+  } else if (browserConnected) {
+    dot.className = 'browser-dot connected';
+    label.textContent = '1688\u5DF2\u8FDE\u63A5';
   } else {
     dot.className = 'browser-dot';
-    label.textContent = '启动1688';
+    label.textContent = '\u542F\u52A8\u6D4F\u89C8\u5668';
   }
 }
 
 async function toggleBrowser() {
-  if (browserConnected) return;
   const btn = document.getElementById('browser-btn');
   if (btn) btn.disabled = true;
   try {
-    await apiRequest('/browser/launch', { method: 'POST' });
-    browserConnected = true;
-    showToast('1688浏览器已启动');
+    if (discoverMode === 'miaoshou') {
+      if (miaoshouConnected) { if (btn) btn.disabled = false; return; }
+      await apiRequest('/miaoshou/launch', { method: 'POST' });
+      miaoshouConnected = true;
+      browserConnected = false;
+      showToast('\u5999\u624B\u6D4F\u89C8\u5668\u5DF2\u542F\u52A8\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55');
+    } else {
+      if (browserConnected) { if (btn) btn.disabled = false; return; }
+      await apiRequest('/browser/launch', { method: 'POST' });
+      browserConnected = true;
+      miaoshouConnected = false;
+      showToast('1688\u6D4F\u89C8\u5668\u5DF2\u542F\u52A8');
+    }
   } catch {
-    showToast('启动失败', 'error');
+    showToast('\u542F\u52A8\u5931\u8D25', 'error');
   }
   if (btn) btn.disabled = false;
   updateBrowserUI();
@@ -153,7 +179,20 @@ function updateReviewBadge(count) {
 //  DISCOVER TAB
 // ===================================================
 function renderDiscover(container) {
+  const modeSwitch = `
+    <div class="mode-switch">
+      <button class="mode-btn ${discoverMode === '1688' ? 'active' : ''}" data-mode="1688">1688\u641C\u7D22</button>
+      <button class="mode-btn ${discoverMode === 'miaoshou' ? 'active' : ''}" data-mode="miaoshou">\u5999\u624B\u70ED\u9500</button>
+    </div>
+  `;
+
+  if (discoverMode === 'miaoshou') {
+    renderMiaoshouDiscover(container, modeSwitch);
+    return;
+  }
+
   container.innerHTML = `
+    ${modeSwitch}
     <div class="search-bar">
       <input class="search-input" id="search-keyword" type="text"
              placeholder="\u641C\u7D221688\u5546\u54C1\u5173\u952E\u8BCD..." value="${discoverState.keyword}">
@@ -168,9 +207,10 @@ function renderDiscover(container) {
     <div id="load-status"></div>
   `;
 
+  bindModeSwitch(container);
+
   // Events
   document.getElementById('btn-search').addEventListener('click', doSearch);
-  // 中文输入法兼容：composing期间不响应Enter
   let isComposing = false;
   const searchInput = document.getElementById('search-keyword');
   searchInput.addEventListener('compositionstart', () => { isComposing = true; });
@@ -190,6 +230,404 @@ function renderDiscover(container) {
     renderProducts();
   } else {
     doSearch();
+  }
+}
+
+function bindModeSwitch(container) {
+  container.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const newMode = btn.dataset.mode;
+      if (newMode === discoverMode) return;
+      discoverMode = newMode;
+      renderDiscover(document.getElementById('main-content'));
+      updateBrowserUI();
+    });
+  });
+}
+
+// ===== Miaoshou Discover Mode =====
+function renderMiaoshouDiscover(container, modeSwitch) {
+  const ms = miaoshouState;
+  const countries = ['\u9A6C\u6765\u897F\u4E9A', '\u6CF0\u56FD', '\u83F2\u5F8B\u5BBE', '\u8D8A\u5357', '\u65B0\u52A0\u5761'];
+  const rankTypes = ['\u70ED\u9500\u699C', '\u70ED\u63A8\u699C'];
+  const timeRanges = ['\u5929\u699C', '\u5468\u699C', '\u6708\u699C'];
+
+  container.innerHTML = `
+    ${modeSwitch}
+    <div class="miaoshou-filters">
+      <div class="filter-row">
+        <span class="filter-label">\u7AD9\u70B9</span>
+        <div class="filter-options" id="ms-country">
+          ${countries.map(c => `<span class="filter-chip ${ms.country === c ? 'active' : ''}" data-val="${c}">${c}</span>`).join('')}
+        </div>
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">\u699C\u5355</span>
+        <div class="filter-options" id="ms-rank">
+          ${rankTypes.map(r => `<span class="filter-chip ${ms.rankType === r ? 'active' : ''}" data-val="${r}">${r}</span>`).join('')}
+        </div>
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">\u65F6\u95F4</span>
+        <div class="filter-options" id="ms-time">
+          ${timeRanges.map(t => `<span class="filter-chip ${ms.timeRange === t ? 'active' : ''}" data-val="${t}">${t}</span>`).join('')}
+        </div>
+      </div>
+      <button class="btn btn-primary" id="btn-ms-fetch" style="width:100%;margin-top:8px" ${ms.loading ? 'disabled' : ''}>
+        ${ms.loading ? '\u6293\u53D6\u4E2D...' : '\u5F00\u59CB\u6293\u53D6'}
+      </button>
+    </div>
+    <div id="ms-progress-panel"></div>
+    <div id="ms-stats-bar"></div>
+    <div id="product-list"></div>
+    <div id="load-status"></div>
+  `;
+
+  bindModeSwitch(container);
+
+  // Filter chip clicks
+  document.querySelectorAll('#ms-country .filter-chip').forEach(c => {
+    c.addEventListener('click', () => {
+      ms.country = c.dataset.val;
+      document.querySelectorAll('#ms-country .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.country));
+    });
+  });
+  document.querySelectorAll('#ms-rank .filter-chip').forEach(c => {
+    c.addEventListener('click', () => {
+      ms.rankType = c.dataset.val;
+      document.querySelectorAll('#ms-rank .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.rankType));
+    });
+  });
+  document.querySelectorAll('#ms-time .filter-chip').forEach(c => {
+    c.addEventListener('click', () => {
+      ms.timeRange = c.dataset.val;
+      document.querySelectorAll('#ms-time .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.timeRange));
+    });
+  });
+
+  document.getElementById('btn-ms-fetch').addEventListener('click', doMiaoshouFetch);
+
+  if (ms.products.length > 0) {
+    renderMiaoshouProducts();
+  }
+}
+
+const MS_PROGRESS_STEPS = [
+  '\u6253\u5F00\u70ED\u9500\u699C\u9875\u9762',
+  '\u8FDB\u5165TikTok\u70ED\u9500',
+  '\u8BBE\u7F6E\u7B5B\u9009\u6761\u4EF6',
+  '\u6293\u53D6\u70ED\u9500\u5546\u54C1',
+  '\u6293\u53D6\u5B8C\u6210',
+  '\u6279\u91CF\u627E\u540C\u6B3E',
+  '\u627E\u540C\u6B3E\u5B8C\u6210',
+];
+
+function renderMsProgressPanel() {
+  const panel = document.getElementById('ms-progress-panel');
+  if (!panel) return;
+  panel.innerHTML = `
+    <div class="search-progress">
+      ${MS_PROGRESS_STEPS.map((label, i) => `
+        <div class="progress-step" id="ms-pstep-${i + 1}">
+          <div class="step-icon"><span class="step-num">${i + 1}</span></div>
+          <span class="step-label">${label}...</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function updateMsProgressStep(step, status, message) {
+  for (let i = 1; i <= 7; i++) {
+    const el = document.getElementById('ms-pstep-' + i);
+    if (!el) continue;
+    const icon = el.querySelector('.step-icon');
+    const label = el.querySelector('.step-label');
+    if (i < step) {
+      el.className = 'progress-step done';
+      icon.innerHTML = '\u2713';
+    } else if (i === step) {
+      el.className = 'progress-step active';
+      icon.innerHTML = '<div class="step-pulse"></div>';
+      if (message) label.textContent = message;
+    } else {
+      el.className = 'progress-step';
+      icon.innerHTML = '<span class="step-num">' + i + '</span>';
+    }
+  }
+}
+
+async function doMiaoshouFetch() {
+  if (miaoshouState.loading) return;
+  miaoshouState.loading = true;
+  miaoshouState.products = [];
+  miaoshouState.allProducts = [];
+
+  const listEl = document.getElementById('product-list');
+  const statusEl = document.getElementById('load-status');
+  if (statusEl) statusEl.innerHTML = '';
+  if (listEl) listEl.innerHTML = '';
+
+  // Disable button
+  const btn = document.getElementById('btn-ms-fetch');
+  if (btn) { btn.disabled = true; btn.textContent = '\u6293\u53D6\u4E2D...'; }
+
+  renderMsProgressPanel();
+
+  // Poll progress
+  let pollTimer = setInterval(async () => {
+    try {
+      const p = await apiRequest('/miaoshou/progress');
+      updateMsProgressStep(p.step, p.status, p.message);
+    } catch {}
+  }, 800);
+
+  try {
+    // Phase 1: fetch hot products
+    const hotData = await apiRequest('/miaoshou/hot-products', {
+      method: 'POST',
+      body: JSON.stringify({
+        country: miaoshouState.country,
+        rankType: miaoshouState.rankType,
+        timeRange: miaoshouState.timeRange,
+        maxItems: 100,
+      }),
+    });
+
+    if (hotData.error) {
+      clearInterval(pollTimer);
+      if (hotData.needBrowser) {
+        if (listEl) listEl.innerHTML = `
+          <div class="verification-prompt">
+            <div class="verification-icon">\u{1F310}</div>
+            <div class="verification-title">\u5999\u624B\u6D4F\u89C8\u5668\u672A\u542F\u52A8</div>
+            <p class="verification-text">\u8BF7\u5148\u70B9\u51FB\u53F3\u4E0A\u89D2\u6309\u94AE\u542F\u52A8\u5999\u624B\u6D4F\u89C8\u5668\uFF0C\u5B8C\u6210\u767B\u5F55\u540E\u518D\u6293\u53D6</p>
+          </div>`;
+      } else {
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>${hotData.message}</p></div>`;
+      }
+      miaoshouState.loading = false;
+      if (btn) { btn.disabled = false; btn.textContent = '\u5F00\u59CB\u6293\u53D6'; }
+      return;
+    }
+
+    miaoshouState.allProducts = hotData.items || [];
+
+    // Phase 2: batch find similar (auto pipeline)
+    if (miaoshouState.allProducts.length > 0) {
+      const batchData = await fetch(API_BASE + '/miaoshou/batch-find-similar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ products: miaoshouState.allProducts }),
+      }).then(r => r.json());
+
+      if (batchData.success && batchData.results) {
+        // Merge find-similar results into products
+        batchData.results.forEach((r, i) => {
+          if (i < miaoshouState.allProducts.length) {
+            miaoshouState.allProducts[i].findResult = r.findResult;
+          }
+        });
+      }
+    }
+
+    clearInterval(pollTimer);
+
+    // Phase 3: vision score for matched products
+    const matchedProducts = miaoshouState.allProducts.filter(p => {
+      const fr = p.findResult;
+      return fr && (fr.status === 'auto_match' || fr.status === 'need_confirm');
+    });
+
+    if (matchedProducts.length > 0) {
+      const visionItems = matchedProducts
+        .filter(p => p.imageUrl)
+        .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: '\u65F6\u5C1A\u914D\u4EF6' }));
+
+      if (visionItems.length > 0) {
+        const vData = await apiRequest('/vision-score-batch', {
+          method: 'POST',
+          body: JSON.stringify({ items: visionItems }),
+        });
+        if (vData.success && vData.results) {
+          vData.results.forEach(r => {
+            const prod = miaoshouState.allProducts.find(p => p.id === r.id);
+            if (prod && r.score) {
+              prod.visionScore = r.score.totalScore;
+              prod.visionDetail = r.score.scores;
+              prod.visionSummary = r.score.summary;
+              prod.visionRecommendation = r.score.recommendation;
+            }
+          });
+        }
+      }
+    }
+
+    // Filter: only show auto_match and need_confirm
+    miaoshouState.products = miaoshouState.allProducts.filter(p => {
+      const fr = p.findResult;
+      return fr && (fr.status === 'auto_match' || fr.status === 'need_confirm');
+    });
+
+    renderMiaoshouProducts();
+    renderMsStatsBar();
+
+  } catch (err) {
+    clearInterval(pollTimer);
+    if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>\u6293\u53D6\u5931\u8D25: ${err.message}</p></div>`;
+  }
+
+  miaoshouState.loading = false;
+  if (btn) { btn.disabled = false; btn.textContent = '\u5F00\u59CB\u6293\u53D6'; }
+}
+
+function renderMsStatsBar() {
+  const bar = document.getElementById('ms-stats-bar');
+  if (!bar) return;
+  const total = miaoshouState.allProducts.length;
+  const matched = miaoshouState.products.filter(p => p.findResult?.status === 'auto_match').length;
+  const confirm = miaoshouState.products.filter(p => p.findResult?.status === 'need_confirm').length;
+  bar.innerHTML = `
+    <div class="ms-stats-bar">
+      <span>\u5171\u6293\u53D6 <strong>${total}</strong> \u4E2A</span>
+      <span>\u81EA\u52A8\u5339\u914D <strong class="text-green">${matched}</strong></span>
+      <span>\u5F85\u786E\u8BA4 <strong class="text-orange">${confirm}</strong></span>
+    </div>
+  `;
+}
+
+function renderMiaoshouProducts() {
+  const listEl = document.getElementById('product-list');
+  if (!listEl) return;
+  const products = miaoshouState.products;
+  if (products.length === 0) {
+    listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u{1F50D}</div><p>\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u5546\u54C1</p></div>';
+    return;
+  }
+  listEl.innerHTML = `<div class="ms-product-list">${products.map((p, i) => renderMiaoshouCard(p, i)).join('')}</div>`;
+
+  // Bind confirm/reject
+  listEl.querySelectorAll('.btn-ms-confirm').forEach(btn => {
+    btn.addEventListener('click', () => confirmMatch(btn.dataset.id));
+  });
+  listEl.querySelectorAll('.btn-ms-reject').forEach(btn => {
+    btn.addEventListener('click', () => rejectMatch(btn.dataset.id));
+  });
+  listEl.querySelectorAll('.btn-add').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      addMsToReview(btn.dataset.id);
+    });
+  });
+}
+
+function renderMiaoshouCard(product, index) {
+  const fr = product.findResult || {};
+  const isAuto = fr.status === 'auto_match';
+  const isConfirm = fr.status === 'need_confirm';
+  const matchBadgeClass = isAuto ? 'match-auto' : 'match-confirm';
+  const matchBadgeText = isAuto ? '\u81EA\u52A8\u5339\u914D' : '\u5F85\u786E\u8BA4';
+
+  const bestMatch = isAuto ? fr.bestMatch : (fr.matches && fr.matches.find(m => m.matchStatus === 'need_confirm'));
+  const matchHtml = bestMatch ? `
+    <div class="match-candidate">
+      <div class="match-info">
+        <span class="match-badge ${matchBadgeClass}">${matchBadgeText}</span>
+        <span class="match-confidence">\u7F6E\u4FE1\u5EA6: ${bestMatch.comparison?.confidence || '?'}/10</span>
+      </div>
+      <a class="match-link" href="${bestMatch.sourceUrl || '#'}" target="_blank" rel="noopener">
+        <img class="match-img" src="${bestMatch.imageUrl || '/images/placeholder.svg'}" alt="" referrerPolicy="no-referrer" onerror="this.src='/images/placeholder.svg'">
+        <div class="match-detail">
+          <div class="match-title">${(bestMatch.title || '').slice(0, 40)}</div>
+          <div class="match-price">${bestMatch.price || ''}</div>
+          <div class="match-supplier">${bestMatch.supplier || ''}</div>
+        </div>
+      </a>
+      ${bestMatch.comparison?.reason ? `<div class="match-reason">${bestMatch.comparison.reason}</div>` : ''}
+      ${isConfirm ? `
+        <div class="match-confirm-panel">
+          <button class="btn btn-sm btn-accent btn-ms-confirm" data-id="${product.id}">\u786E\u8BA4\u5339\u914D</button>
+          <button class="btn btn-sm btn-ghost btn-ms-reject" data-id="${product.id}">\u4E0D\u5339\u914D</button>
+        </div>
+      ` : ''}
+    </div>
+  ` : '';
+
+  // Vision score
+  const hasVision = product.visionScore != null;
+  const visionBadge = hasVision
+    ? `<span class="vision-badge ${product.visionScore >= 70 ? 'vision-gold' : product.visionScore >= 50 ? 'vision-blue' : 'vision-gray'}">\u89C6\u89C9 ${product.visionScore}</span>`
+    : '';
+
+  return `
+    <div class="ms-card" style="animation-delay:${index * 0.04}s" data-id="${product.id}">
+      <div class="ms-card-main">
+        <div class="ms-card-rank">
+          <span class="rank-badge">${product.rank || index + 1}</span>
+        </div>
+        <div class="ms-card-image">
+          <img src="${product.imageUrl || '/images/placeholder.svg'}" alt="${product.title}" loading="lazy"
+               referrerPolicy="no-referrer" onerror="handleImgError(this)"
+               data-original-url="${product.imageUrl || ''}" data-product-id="${product.id}" data-retry="0">
+        </div>
+        <div class="ms-card-body">
+          <div class="card-title">${product.title}</div>
+          <div class="ms-card-meta">
+            <span class="card-price">${product.price ? ('RM ' + product.price.toFixed(2)) : ''}</span>
+            ${visionBadge}
+          </div>
+          <div class="ms-card-sales">
+            <span>\u65E5\u9500 <strong>${formatSales(product.dailySales || 0)}</strong></span>
+            <span>\u603B\u9500 <strong>${formatSales(product.sales || 0)}</strong></span>
+            ${product.gmv ? `<span>GMV <strong>${product.gmv}</strong></span>` : ''}
+          </div>
+        </div>
+      </div>
+      ${matchHtml}
+      <div class="ms-card-actions">
+        <button class="btn btn-add btn-sm" data-id="${product.id}">+ \u52A0\u5165\u5BA1\u6838</button>
+      </div>
+    </div>
+  `;
+}
+
+function confirmMatch(productId) {
+  const product = miaoshouState.products.find(p => p.id === productId);
+  if (product && product.findResult) {
+    product.findResult.status = 'auto_match';
+  }
+  renderMiaoshouProducts();
+  showToast('\u5DF2\u786E\u8BA4\u5339\u914D');
+}
+
+function rejectMatch(productId) {
+  miaoshouState.products = miaoshouState.products.filter(p => p.id !== productId);
+  renderMiaoshouProducts();
+  renderMsStatsBar();
+  showToast('\u5DF2\u79FB\u9664');
+}
+
+async function addMsToReview(productId) {
+  const product = miaoshouState.products.find(p => p.id === productId);
+  if (!product) return;
+  try {
+    await apiRequest('/review/add', {
+      method: 'POST',
+      body: JSON.stringify({
+        product: {
+          id: product.id,
+          title: product.title,
+          imageUrl: product.imageUrl,
+          price: product.price || 0,
+          sourceUrl: '',
+          filterScore: product.visionScore || 50,
+        }
+      }),
+    });
+    showToast('\u5DF2\u52A0\u5165\u5BA1\u6838\u961F\u5217');
+    updateReviewBadge(reviewBadgeCount + 1);
+  } catch {
+    showToast('\u64CD\u4F5C\u5931\u8D25', 'error');
   }
 }
 
