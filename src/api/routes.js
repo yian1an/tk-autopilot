@@ -132,11 +132,11 @@ router.post('/miaoshou/batch-find-similar', async (req, res) => {
     try {
       const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
       // 找同款完成后关闭页面
-      await miaoshouHotPage.close().catch(() => {});
+      if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
       miaoshouHotPage = null;
       res.json({ success: true, results });
     } catch (err) {
-      await miaoshouHotPage.close().catch(() => {});
+      if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
       miaoshouHotPage = null;
       throw err;
     }

@@ -30,7 +30,6 @@ async function imageToBase64(url) {
  */
 async function compareImages(img1Url, img2Url) {
   try {
-    // 两张图都转base64
     let b64_1, b64_2;
     try { b64_1 = await imageToBase64(img1Url); } catch (e) {
       console.error('[找同款] 图片1下载失败:', e.message);
@@ -72,31 +71,30 @@ async function compareImages(img1Url, img2Url) {
  * 对一个妙手商品执行"找同款"
  * @param {Page} hotPage - 妙手热销榜页面
  * @param {Object} product - 商品数据
- * @param {number} rowIndex - 行索引
+ * @param {number} rowIndexOnPage - 当前页内的行索引（0-19）
  */
-async function findSimilarForProduct(hotPage, product, rowIndex) {
-  console.log(`[找同款] #${rowIndex + 1} 开始: ${product.title?.slice(0, 30)}`);
+async function findSimilarForProduct(hotPage, product, rowIndexOnPage) {
+  console.log(`[找同款] 开始: ${product.title?.slice(0, 30)}`);
 
+  // 检查页面是否还活着
+  if (hotPage.isClosed()) {
+    console.log('[找同款] hotPage已关闭');
+    return { status: 'error', error: 'page closed' };
+  }
+
+  let newPage = null;
   try {
-    // 找到表格行
     const rows = await hotPage.$$('tr.jx-table__row');
-    if (rowIndex >= rows.length) {
-      console.log(`[找同款] 行索引${rowIndex}超出范围(共${rows.length}行)`);
+    if (rowIndexOnPage >= rows.length) {
+      console.log(`[找同款] 行索引${rowIndexOnPage}超出范围(共${rows.length}行)`);
       return { status: 'error', error: '行索引超出范围' };
     }
 
-    const row = rows[rowIndex];
-
-    // 第一个商品时截图确认筛选状态
-    if (rowIndex === 0) {
-      await hotPage.screenshot({ path: 'debug-find-similar-filters.png' }).catch(() => {});
-    }
-
-    // 滚动行到视口
+    const row = rows[rowIndexOnPage];
     await row.scrollIntoViewIfNeeded();
     await sleep(500);
 
-    // 找到行内的"找同款"按钮（button[aria-haspopup="menu"]）
+    // 找到行内的"找同款"按钮
     const findBtn = await row.$('button[aria-haspopup="menu"]');
     if (!findBtn) {
       console.log(`[找同款] 未找到"找同款"按钮`);
@@ -110,12 +108,14 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
     // 点击visible的"1688同款"选项
     let item1688 = await hotPage.$('.jx-dropdown-menu__item:visible:has-text("1688同款")');
     if (!item1688) {
-      // 备选：取所有，找最后一个
       const allItems = await hotPage.$$('.jx-dropdown-menu__item:has-text("1688同款")');
       item1688 = allItems.length > 0 ? allItems[allItems.length - 1] : null;
     }
     if (!item1688) {
       console.log(`[找同款] 下拉菜单中未找到"1688同款"`);
+      // 点击空白处关闭下拉菜单
+      await hotPage.mouse.click(10, 10);
+      await sleep(500);
       return { status: 'error', error: '未找到1688同款选项' };
     }
 
@@ -124,9 +124,7 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
     await item1688.click();
     await sleep(3000);
 
-    // 检测是否打开了新tab
     const pagesAfter = hotPage.context().pages();
-    let newPage = null;
     if (pagesAfter.length > pagesBefore) {
       newPage = pagesAfter[pagesAfter.length - 1];
     }
@@ -136,60 +134,47 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
       return { status: 'error', error: '没有弹出同款结果窗口' };
     }
 
-    // 等待同款结果页完全加载（15秒，妙手加载比较慢）
+    // 等待同款结果页加载
     await newPage.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
     await sleep(5000);
 
     console.log(`[找同款] 同款页URL: ${newPage.url().slice(0, 80)}`);
 
-    // 内容在aibuy.1688.com的iframe里，需要通过frame访问
-    const aibuyFrame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
-    if (!aibuyFrame) {
-      console.log('[找同款] iframe未找到，等待更久...');
+    // 内容在aibuy.1688.com的iframe里
+    let frame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
+    if (!frame) {
       await sleep(10000);
-      const retryFrame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
-      if (!retryFrame) {
-        console.log('[找同款] iframe仍未找到');
-        await newPage.close();
+      frame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
+      if (!frame) {
+        console.log('[找同款] iframe未找到');
+        await newPage.close().catch(() => {});
+        newPage = null;
         return { status: 'error', error: 'iframe未加载' };
       }
     }
-    const frame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
 
-    // 等待iframe内的ant-table加载
+    // 等待ant-table加载
     await frame.waitForSelector('.ant-table-row', { timeout: 15000 }).catch(() => {});
     await sleep(2000);
 
-    // 在iframe中抓取前4个同款商品（ant-table-row，cell 1有标题+价格+图片）
+    // 抓取前4个同款商品
     const similarProducts = await frame.evaluate(() => {
       const items = [];
       const rows = document.querySelectorAll('tr.ant-table-row');
-
       for (let i = 0; i < Math.min(4, rows.length); i++) {
         const row = rows[i];
         const cells = row.querySelectorAll('td');
         if (cells.length < 3) continue;
-
-        // cell 1: 标题+价格+图片
         const img = cells[1]?.querySelector('img');
         let imageUrl = img ? (img.src || '') : '';
         if (imageUrl.startsWith('//')) imageUrl = 'https:' + imageUrl;
-
         const titleText = cells[1]?.textContent?.trim() || '';
-        // 提取标题（去掉价格部分）
         const title = titleText.replace(/￥[\d.]+/g, '').trim().slice(0, 100);
-
-        // 价格
         const priceMatch = titleText.match(/￥([\d.]+)/);
         const price = priceMatch ? '￥' + priceMatch[1] : '';
-
-        // 供应商
         const supplier = cells[2]?.textContent?.trim() || '';
-
-        // 链接
         const link = cells[1]?.querySelector('a[href]');
         const sourceUrl = link ? link.href : '';
-
         if (title.length > 2 && imageUrl) {
           items.push({ imageUrl, title, price, supplier, sourceUrl });
         }
@@ -198,7 +183,10 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
     });
 
     console.log(`[找同款] 找到 ${similarProducts.length} 个同款候选`);
-    await newPage.close();
+
+    // 关闭新tab（只关新tab，不动hotPage）
+    await newPage.close().catch(() => {});
+    newPage = null;
 
     if (similarProducts.length === 0) {
       return { status: 'no_match', matches: [] };
@@ -241,19 +229,52 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
 
   } catch (error) {
     console.error(`[找同款] 失败:`, error.message);
+    // 确保新tab被关闭
+    if (newPage && !newPage.isClosed()) await newPage.close().catch(() => {});
     return { status: 'error', error: error.message };
   }
 }
 
 /**
- * 批量找同款
+ * 批量找同款（处理翻页）
  */
 async function batchFindSimilar(products, hotPage) {
   const results = [];
+  const ITEMS_PER_PAGE = 20;
 
   for (let i = 0; i < products.length; i++) {
+    // 检查页面是否还活着
+    if (hotPage.isClosed()) {
+      console.log('[找同款] hotPage已关闭，停止批量处理');
+      // 剩余的标记为error
+      for (let j = i; j < products.length; j++) {
+        results.push({ product: products[j], findResult: { status: 'error', error: 'page closed' } });
+      }
+      break;
+    }
+
+    // 计算当前应该在第几页、页内第几行
+    const targetPage = Math.floor(i / ITEMS_PER_PAGE) + 1;
+    const rowOnPage = i % ITEMS_PER_PAGE;
+
+    // 如果需要翻到新的一页（不是第一页的第一行）
+    if (rowOnPage === 0 && i > 0) {
+      console.log(`[找同款] 翻到第 ${targetPage} 页...`);
+      const nextBtn = await hotPage.$('.jx-pagination .btn-next:not([disabled])').catch(() => null);
+      if (nextBtn) {
+        await nextBtn.click();
+        await sleep(4000); // 等数据加载
+      } else {
+        console.log('[找同款] 找不到下一页按钮，停止');
+        for (let j = i; j < products.length; j++) {
+          results.push({ product: products[j], findResult: { status: 'error', error: '无法翻页' } });
+        }
+        break;
+      }
+    }
+
     progressManager.setProgress('miaoshou', 6, 'running', `找同款中... (${i + 1}/${products.length}) ${products[i].title?.slice(0, 15)}`);
-    const result = await findSimilarForProduct(hotPage, products[i], i);
+    const result = await findSimilarForProduct(hotPage, products[i], rowOnPage);
     results.push({ product: products[i], findResult: result });
     await sleep(2000);
   }
