@@ -74,6 +74,33 @@ async function compareImages(img1Url, img2Url) {
  * @param {number} rowIndexOnPage - 当前页内的行索引（0-19）
  */
 async function findSimilarForProduct(hotPage, product, rowIndexOnPage) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('超时60s')), 60000);
+  });
+
+  try {
+    const result = await Promise.race([
+      _doFindSimilar(hotPage, product, rowIndexOnPage),
+      timeout
+    ]);
+    clearTimeout(timer);
+    return result;
+  } catch (e) {
+    clearTimeout(timer);
+    console.error('[找同款] 超时或失败:', product.title?.slice(0, 20), '-', e.message);
+    // 清理：关掉除hotPage以外的所有tab
+    try {
+      const pages = hotPage.context().pages();
+      for (const p of pages) {
+        if (p !== hotPage && !p.isClosed()) await p.close().catch(() => {});
+      }
+    } catch (cleanupErr) {}
+    return { status: 'error', error: e.message };
+  }
+}
+
+async function _doFindSimilar(hotPage, product, rowIndexOnPage) {
   console.log(`[找同款] 开始: ${product.title?.slice(0, 30)}`);
 
   // 检查页面是否还活着
