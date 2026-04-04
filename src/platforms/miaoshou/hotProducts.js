@@ -263,9 +263,8 @@ module.exports = {
       console.log(`[妙手选品] 抓取完成，共 ${allProducts.length} 条商品`);
       progressManager.setProgress('miaoshou', 5, 'done', `抓取完成，共${allProducts.length}条商品`);
 
-      // extraction complete
-      await page.close();
-      return { total: allProducts.length, items: allProducts };
+      // 不关闭page——找同款需要在同一个页面上操作
+      return { total: allProducts.length, items: allProducts, page };
 
     } catch (error) {
       console.error('[妙手选品] 抓取失败:', error.message);

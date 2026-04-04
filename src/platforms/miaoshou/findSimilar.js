@@ -87,6 +87,11 @@ async function findSimilarForProduct(hotPage, product, rowIndex) {
 
     const row = rows[rowIndex];
 
+    // 第一个商品时截图确认筛选状态
+    if (rowIndex === 0) {
+      await hotPage.screenshot({ path: 'debug-find-similar-filters.png' }).catch(() => {});
+    }
+
     // 滚动行到视口
     await row.scrollIntoViewIfNeeded();
     await sleep(500);

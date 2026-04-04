@@ -91,13 +91,19 @@ router.get('/miaoshou/status', (req, res) => {
   res.json(miaoshouBrowser.getStatus());
 });
 
+// 保存热销榜页面引用，供找同款复用
+let miaoshouHotPage = null;
+
 // 妙手热销商品抓取
 router.post('/miaoshou/hot-products', async (req, res) => {
   try {
     console.log('[妙手API] 收到参数:', JSON.stringify(req.body));
     const { country, category, rankType, timeRange, maxItems } = req.body || {};
+    // 关闭之前的热销页（如果有）
+    if (miaoshouHotPage) { await miaoshouHotPage.close().catch(() => {}); miaoshouHotPage = null; }
     const result = await miaoshouHot.fetchHotProducts({ country, category, rankType, timeRange, maxItems });
-    // 标准化商品数据
+    // 保存页面引用给找同款用
+    miaoshouHotPage = result.page || null;
     const items = (result.items || []).map(raw => normalizeMiaoshouProduct(raw));
     res.json({ success: true, total: items.length, items });
   } catch (err) {
@@ -118,25 +124,20 @@ router.post('/miaoshou/batch-find-similar', async (req, res) => {
       return res.json({ success: true, results: [] });
     }
 
-    const ctx = await miaoshouBrowser.getBrowser();
-    if (!ctx) {
-      return res.json({ error: true, message: '妙手浏览器未连接', needBrowser: true });
+    // 复用热销榜页面（保持筛选状态）
+    if (!miaoshouHotPage) {
+      return res.json({ error: true, message: '请先抓取热销榜' });
     }
 
-    // 需要一个热销页来操作找同款
-    let hotPage;
     try {
-      hotPage = await ctx.newPage();
-      await hotPage.goto('https://erp.91miaoshou.com/common/selecting_products_tiktok', {
-        timeout: 60000, waitUntil: 'domcontentloaded'
-      });
-      await new Promise(r => setTimeout(r, 5000));
-
-      const results = await miaoshouSimilar.batchFindSimilar(products, hotPage);
-      await hotPage.close().catch(() => {});
+      const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
+      // 找同款完成后关闭页面
+      await miaoshouHotPage.close().catch(() => {});
+      miaoshouHotPage = null;
       res.json({ success: true, results });
     } catch (err) {
-      if (hotPage) await hotPage.close().catch(() => {});
+      await miaoshouHotPage.close().catch(() => {});
+      miaoshouHotPage = null;
       throw err;
     }
   } catch (err) {
