@@ -94,8 +94,9 @@ router.get('/miaoshou/status', (req, res) => {
 // 妙手热销商品抓取
 router.post('/miaoshou/hot-products', async (req, res) => {
   try {
-    const { country, rankType, timeRange, maxItems } = req.body || {};
-    const result = await miaoshouHot.fetchHotProducts({ country, rankType, timeRange, maxItems });
+    console.log('[妙手API] 收到参数:', JSON.stringify(req.body));
+    const { country, category, rankType, timeRange, maxItems } = req.body || {};
+    const result = await miaoshouHot.fetchHotProducts({ country, category, rankType, timeRange, maxItems });
     // 标准化商品数据
     const items = (result.items || []).map(raw => normalizeMiaoshouProduct(raw));
     res.json({ success: true, total: items.length, items });

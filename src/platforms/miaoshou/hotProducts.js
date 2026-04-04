@@ -13,12 +13,13 @@ module.exports = {
   async fetchHotProducts(options = {}) {
     const {
       country = '马来西亚',
+      category = '时尚配件',
       rankType = '热销榜',
       timeRange = '天榜',
       maxItems = 100
     } = options;
 
-    console.log(`[妙手选品] 开始抓取 ${country} ${rankType}-${timeRange} 前${maxItems}名`);
+    console.log(`[妙手选品] 开始抓取 ${country} ${category} ${rankType}-${timeRange} 前${maxItems}名`);
 
     const ctx = await miaoshouBrowser.getBrowser();
     if (!ctx) {
@@ -67,59 +68,99 @@ module.exports = {
       }
       // step2 loaded
 
+      // 等待页面完全渲染（等option-item出现）
+      await page.waitForSelector('div.option-item', { timeout: 15000 }).catch(() => {});
+      await sleep(3000);
+
       // Step 3: 设置筛选条件
-      progressManager.setProgress('miaoshou', 3, 'running', `正在筛选 ${country} - 时尚配件...`);
+      progressManager.setProgress('miaoshou', 3, 'running', `正在筛选 ${country} - ${category}...`);
 
-      // 3a: 选择站点（国家）— 精确匹配文本
-      try {
-        await page.click(`span:text-is("${country}")`);
-        await sleep(2000);
-        console.log('[妙手选品] 已选择站点:', country);
-      } catch {
-        console.log('[妙手选品] 站点选择失败，尝试备选选择器...');
-        const countryEl = await page.$(`span:has-text("${country}")`);
-        if (countryEl) { await countryEl.click(); await sleep(2000); }
-        else { console.log('[妙手选品] 未找到站点:', country); }
-      }
+      // 截图：筛选前
+      await page.screenshot({ path: 'debug-before-filter.png' }).catch(() => {});
 
-      // 3b: 选择类目 "时尚配件" — div.option-item 内的 span
-      try {
-        await page.click('div.option-item:has-text("时尚配件")');
-        await sleep(2000);
-        console.log('[妙手选品] 已选择类目: 时尚配件');
-      } catch {
-        console.log('[妙手选品] 类目选择失败，尝试精确文本匹配...');
-        try {
-          await page.click('span:text-is("时尚配件")');
-          await sleep(2000);
-          console.log('[妙手选品] 已选择类目: 时尚配件(备选)');
-        } catch {
-          console.log('[妙手选品] 类目选择全部失败');
-          // category selection failed
+      // 辅助函数：用坐标点击（更可靠）
+      async function clickByCoord(el) {
+        const box = await el.boundingBox();
+        if (box) {
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          return true;
         }
+        return false;
       }
+
+      // 所有筛选项都是 div.option-item 结构
+      async function clickOptionItem(label, value) {
+        const result = await page.evaluate(({ value }) => {
+          const items = document.querySelectorAll('div.option-item');
+          // 收集所有option-item的文本用于调试
+          const allTexts = [];
+          for (const item of items) {
+            const spans = item.querySelectorAll('span');
+            const texts = [...spans].map(s => s.textContent.trim()).filter(t => t);
+            const itemText = texts.join('|');
+            allTexts.push(itemText);
+            // 检查任意span是否包含目标文本
+            for (const span of spans) {
+              if (span.textContent.trim() === value) {
+                if (item.classList.contains('active')) {
+                  return { clicked: false, alreadyActive: true, allTexts: allTexts.slice(0, 5) };
+                }
+                item.click();
+                return { clicked: true, alreadyActive: false };
+              }
+            }
+          }
+          return { clicked: false, alreadyActive: false, totalItems: items.length, firstTexts: allTexts.slice(0, 10) };
+        }, { value });
+        await sleep(2000);
+        if (result.alreadyActive) {
+          console.log(`[妙手选品] ${label}选择: ${value} (已选中，跳过)`);
+        } else if (result.clicked) {
+          console.log(`[妙手选品] ${label}选择: ${value}`);
+        } else {
+          console.log(`[妙手选品] ${label}选择失败: 未找到"${value}"，共${result.totalItems}个option-item`);
+          if (result.firstTexts) console.log(`[妙手选品] 可选项:`, result.firstTexts.join(', '));
+        }
+        return result.clicked || result.alreadyActive;
+      }
+
+      // 3a: 选择站点（国家）
+      await clickOptionItem('站点', country);
+
+      // 3b: 选择类目
+      await clickOptionItem('类目', category);
 
       // 3c: 选择榜单类型 — jx-radio-button
       try {
-        await page.click(`.jx-radio-button__inner:text-is("${rankType}")`);
+        await page.evaluate((target) => {
+          const btns = document.querySelectorAll('.jx-radio-button__inner');
+          for (const btn of btns) {
+            if (btn.textContent.trim() === target) { btn.click(); return; }
+          }
+        }, rankType);
         await sleep(1000);
-        console.log('[妙手选品] 已选择榜单:', rankType);
-      } catch {
-        const rankEl = await page.$(`span.jx-radio-button__inner:has-text("${rankType}")`);
-        if (rankEl) { await rankEl.click(); await sleep(1000); }
+        console.log('[妙手选品] 榜单选择:', rankType);
+      } catch (e) {
+        console.log('[妙手选品] 榜单选择异常:', e.message);
       }
 
       // 3d: 选择时间范围
       try {
-        await page.click(`.jx-radio-button__inner:text-is("${timeRange}")`);
+        await page.evaluate((target) => {
+          const btns = document.querySelectorAll('.jx-radio-button__inner');
+          for (const btn of btns) {
+            if (btn.textContent.trim() === target) { btn.click(); return; }
+          }
+        }, timeRange);
         await sleep(2000);
-        console.log('[妙手选品] 已选择时间:', timeRange);
-      } catch {
-        const timeEl = await page.$(`span.jx-radio-button__inner:has-text("${timeRange}")`);
-        if (timeEl) { await timeEl.click(); await sleep(2000); }
+        console.log('[妙手选品] 时间选择:', timeRange);
+      } catch (e) {
+        console.log('[妙手选品] 时间选择异常:', e.message);
       }
 
-      console.log('[妙手选品] 筛选条件已设置');
+      // 截图：筛选后
+      await page.screenshot({ path: 'debug-after-filter.png' }).catch(() => {});
+      console.log('[妙手选品] 筛选条件已设置，截图已保存');
 
       // 等待数据加载
       await sleep(5000);

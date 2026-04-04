@@ -9,8 +9,8 @@ let discoverMode = '1688'; // '1688' or 'miaoshou'
 let discoverState = { products: [], loading: false, keyword: '', category: '', stats: {} };
 let miaoshouState = {
   products: [], loading: false,
-  country: '马来西亚', rankType: '热销榜', timeRange: '天榜',
-  allProducts: [] // raw results before filtering
+  country: '马来西亚', category: '时尚配件', rankType: '热销榜', timeRange: '天榜',
+  allProducts: []
 };
 let rulesState = { minPrice: '', maxPrice: '', minSales: '', categories: [], keywords: [], threshold: 60, maxCompetitors: '' };
 let reviewBadgeCount = 0;
@@ -248,27 +248,34 @@ function bindModeSwitch(container) {
 // ===== Miaoshou Discover Mode =====
 function renderMiaoshouDiscover(container, modeSwitch) {
   const ms = miaoshouState;
-  const countries = ['\u9A6C\u6765\u897F\u4E9A', '\u6CF0\u56FD', '\u83F2\u5F8B\u5BBE', '\u8D8A\u5357', '\u65B0\u52A0\u5761'];
-  const rankTypes = ['\u70ED\u9500\u699C', '\u70ED\u63A8\u699C'];
-  const timeRanges = ['\u5929\u699C', '\u5468\u699C', '\u6708\u699C'];
+  const countries = ['马来西亚', '泰国', '新加坡'];
+  const categories = ['时尚配件', '美妆个护', '女装与女士内衣', '鞋靴', '珠宝与衍生品', '箱包', '居家日用', '母婴用品', '运动与户外', '食品饮料', '厨房用品', '手机与数码'];
+  const rankTypes = ['热销榜', '热推榜'];
+  const timeRanges = ['天榜', '周榜', '月榜'];
 
   container.innerHTML = `
     ${modeSwitch}
     <div class="miaoshou-filters">
       <div class="filter-row">
-        <span class="filter-label">\u7AD9\u70B9</span>
+        <span class="filter-label">站点</span>
         <div class="filter-options" id="ms-country">
           ${countries.map(c => `<span class="filter-chip ${ms.country === c ? 'active' : ''}" data-val="${c}">${c}</span>`).join('')}
         </div>
       </div>
       <div class="filter-row">
-        <span class="filter-label">\u699C\u5355</span>
+        <span class="filter-label">品类</span>
+        <div class="filter-options filter-options-scroll" id="ms-category">
+          ${categories.map(c => `<span class="filter-chip ${ms.category === c ? 'active' : ''}" data-val="${c}">${c}</span>`).join('')}
+        </div>
+      </div>
+      <div class="filter-row">
+        <span class="filter-label">榜单</span>
         <div class="filter-options" id="ms-rank">
           ${rankTypes.map(r => `<span class="filter-chip ${ms.rankType === r ? 'active' : ''}" data-val="${r}">${r}</span>`).join('')}
         </div>
       </div>
       <div class="filter-row">
-        <span class="filter-label">\u65F6\u95F4</span>
+        <span class="filter-label">时间</span>
         <div class="filter-options" id="ms-time">
           ${timeRanges.map(t => `<span class="filter-chip ${ms.timeRange === t ? 'active' : ''}" data-val="${t}">${t}</span>`).join('')}
         </div>
@@ -290,6 +297,12 @@ function renderMiaoshouDiscover(container, modeSwitch) {
     c.addEventListener('click', () => {
       ms.country = c.dataset.val;
       document.querySelectorAll('#ms-country .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.country));
+    });
+  });
+  document.querySelectorAll('#ms-category .filter-chip').forEach(c => {
+    c.addEventListener('click', () => {
+      ms.category = c.dataset.val;
+      document.querySelectorAll('#ms-category .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.category));
     });
   });
   document.querySelectorAll('#ms-rank .filter-chip').forEach(c => {
@@ -388,6 +401,7 @@ async function doMiaoshouFetch() {
       method: 'POST',
       body: JSON.stringify({
         country: miaoshouState.country,
+        category: miaoshouState.category,
         rankType: miaoshouState.rankType,
         timeRange: miaoshouState.timeRange,
         maxItems: 100,
