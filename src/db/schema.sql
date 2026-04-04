@@ -66,8 +66,33 @@ CREATE TABLE IF NOT EXISTS task_queue (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
+-- 用户审美偏好记录（每次通过/跳过记录一条）
+CREATE TABLE IF NOT EXISTS user_preferences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL,
+    product_title TEXT,
+    product_image TEXT,
+    product_price REAL,
+    product_category TEXT,
+    action TEXT NOT NULL,               -- approve / skip
+    vision_score INTEGER,
+    vision_detail TEXT,                  -- JSON
+    rule_score INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- AI 生成的用户审美画像
+CREATE TABLE IF NOT EXISTS aesthetic_profile (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_data TEXT NOT NULL,           -- JSON：风格偏好、颜色偏好等
+    sample_count INTEGER DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 索引
 CREATE INDEX IF NOT EXISTS idx_products_status ON products(status);
 CREATE INDEX IF NOT EXISTS idx_products_score ON products(filter_score);
 CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status);
 CREATE INDEX IF NOT EXISTS idx_task_queue_status ON task_queue(status);
+CREATE INDEX IF NOT EXISTS idx_user_preferences_action ON user_preferences(action);
+CREATE INDEX IF NOT EXISTS idx_user_preferences_product ON user_preferences(product_id);

@@ -11,7 +11,7 @@ const browserManager = require('./browserManager');
 const fs = require('fs');
 const path = require('path');
 
-const IMAGES_DIR = path.join(__dirname, '../../public/images/products');
+const IMAGES_DIR = path.join(__dirname, '../../../public/images/products');
 const cache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 

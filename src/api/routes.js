@@ -21,10 +21,12 @@ const path = require('path');
 const fs = require('fs');
 const router = express.Router();
 const alibaba = require('./alibaba');
-const rpa1688 = require('../rpa/alibaba1688');
-const browserManager = require('../rpa/browserManager');
+const rpa1688 = require('../platforms/alibaba1688/search');
+const browserManager = require('../platforms/alibaba1688/browserManager');
+const progressManager = require('../shared/progressManager');
 const { filterProducts, calculateCombinedScore } = require('../ai/filter');
 const vision = require('../ai/vision');
+const aestheticLearning = require('../ai/aestheticLearning');
 const { calculatePricing } = require('../ai/pricing');
 const { getDb, saveToFile } = require('../db/database');
 const logger = require('../utils/logger');
@@ -36,7 +38,8 @@ router.get('/health', async (req, res) => {
 
 // 搜索进度
 router.get('/search/progress', (req, res) => {
-  res.json(browserManager.getProgress());
+  const platform = req.query.platform || null;
+  res.json(progressManager.getProgress(platform));
 });
 
 // 浏览器状态
@@ -100,10 +103,21 @@ router.get('/products/search', async (req, res) => {
     const scored = filterProducts(filtered, rules);
     const reviewedIds = getReviewedProductIds();
     const dismissedIds = getDismissedProductIds();
+    const processedProducts = getAllProcessedProducts();
 
+    const beforeDedup = scored.filter(p => !dismissedIds.has(p.id)).length;
     const items = scored
       .filter(p => !dismissedIds.has(p.id))
-      .map(p => ({ ...p, inReview: reviewedIds.has(p.id) }));
+      .filter(p => {
+        // 按ID过滤已审核
+        if (processedProducts.ids.has(p.id)) return false;
+        // 按标题过滤已审核
+        if (processedProducts.titles.has(p.title)) return false;
+        return true;
+      })
+      .map(p => ({ ...p, source: '1688', inReview: reviewedIds.has(p.id) }));
+
+    console.log(`[过滤] 搜索到 ${beforeDedup} 条，过滤已审核 ${beforeDedup - items.length} 条，剩余 ${items.length} 条`);
 
     browserManager.setProgress(5, 'done', `找到 ${items.length} 个商品`);
 
@@ -309,13 +323,18 @@ router.post('/review/dismiss', (req, res) => {
 });
 
 // 通过商品
-router.post('/products/:id/approve', (req, res) => {
+router.post('/products/:id/approve', async (req, res) => {
   try {
     const productId = Number(req.params.id);
     const db = getDb();
 
     db.run("UPDATE products SET status = 'approved' WHERE id = ?", [productId]);
     saveToFile();
+
+    // 记录审美学习
+    const productData = req.body.productData || {};
+    productData.id = productData.id || productId;
+    await aestheticLearning.recordAction(productData, 'approve');
 
     res.json({ success: true });
   } catch (err) {
@@ -325,13 +344,18 @@ router.post('/products/:id/approve', (req, res) => {
 });
 
 // 跳过商品
-router.post('/products/:id/skip', (req, res) => {
+router.post('/products/:id/skip', async (req, res) => {
   try {
     const productId = Number(req.params.id);
     const db = getDb();
 
     db.run("UPDATE products SET status = 'skipped' WHERE id = ?", [productId]);
     saveToFile();
+
+    // 记录审美学习
+    const productData = req.body.productData || {};
+    productData.id = productData.id || productId;
+    await aestheticLearning.recordAction(productData, 'skip');
 
     res.json({ success: true });
   } catch (err) {
@@ -495,6 +519,55 @@ router.post('/rules', (req, res) => {
   }
 });
 
+// ===== 审美学习 API =====
+
+// 审美统计
+router.get('/aesthetic/stats', (req, res) => {
+  try {
+    const stats = aestheticLearning.getStats();
+    res.json(stats);
+  } catch (err) {
+    logger.error('获取审美统计失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 审美画像
+router.get('/aesthetic/profile', (req, res) => {
+  try {
+    const profile = aestheticLearning.getProfile();
+    res.json({ profile });
+  } catch (err) {
+    logger.error('获取审美画像失败', err);
+    res.status(500).json({ error: '获取失败' });
+  }
+});
+
+// 手动刷新审美画像
+router.post('/aesthetic/refresh', async (req, res) => {
+  try {
+    const profile = await aestheticLearning.updateProfile();
+    res.json({ success: true, profile });
+  } catch (err) {
+    logger.error('刷新审美画像失败', err);
+    res.status(500).json({ error: '刷新失败' });
+  }
+});
+
+// 清除审美数据
+router.post('/aesthetic/clear', (req, res) => {
+  try {
+    const db = getDb();
+    db.run('DELETE FROM user_preferences');
+    db.run('DELETE FROM aesthetic_profile');
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('清除审美数据失败', err);
+    res.status(500).json({ error: '清除失败' });
+  }
+});
+
 // ===== 辅助函数 =====
 
 function loadRules(userId) {
@@ -547,6 +620,32 @@ function getDismissedProductIds() {
   } catch {
     return new Set();
   }
+}
+
+function getAllProcessedProducts() {
+  const ids = new Set();
+  const titles = new Set();
+  try {
+    const db = getDb();
+    // 从 products 表获取所有状态的商品
+    const productResult = db.exec("SELECT source, title FROM products");
+    if (productResult.length > 0) {
+      productResult[0].values.forEach(row => {
+        const src = (row[0] || '').replace('1688_', '').replace('dismissed_', '');
+        if (src) ids.add(src);
+        if (row[1] && row[1] !== 'dismissed') titles.add(row[1]);
+      });
+    }
+    // 从 user_preferences 表获取已审核商品
+    const prefResult = db.exec("SELECT product_id, product_title FROM user_preferences");
+    if (prefResult.length > 0) {
+      prefResult[0].values.forEach(row => {
+        if (row[0]) ids.add(row[0]);
+        if (row[1]) titles.add(row[1]);
+      });
+    }
+  } catch (e) { /* ignore */ }
+  return { ids, titles };
 }
 
 function sqlResultToArray(result) {

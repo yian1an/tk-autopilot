@@ -1730,3 +1730,71 @@ body::before {
   border-top: 1px solid var(--border);
   padding-top: 6px;
 }
+
+/* --- Source Tag --- */
+.source-tag {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  z-index: 3;
+  letter-spacing: 0.3px;
+}
+.source-tag.source-1688 {
+  background: rgba(245, 158, 11, 0.85);
+  color: #fff;
+}
+.source-tag.source-miaoshou {
+  background: rgba(139, 92, 246, 0.85);
+  color: #fff;
+}
+
+/* --- Aesthetic Learning Bar --- */
+.aesthetic-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.aesthetic-badge {
+  background: linear-gradient(135deg, var(--accent-purple), #6d28d9);
+  color: #fff;
+  padding: 3px 10px;
+  border-radius: 100px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.aesthetic-badge span {
+  background: rgba(255,255,255,0.25);
+  padding: 1px 5px;
+  border-radius: 100px;
+  margin-left: 4px;
+  font-family: var(--font-mono);
+}
+.aesthetic-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.aesthetic-detail strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+.aesthetic-profile-box {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.aesthetic-profile-box strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}

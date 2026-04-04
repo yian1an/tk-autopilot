@@ -12,7 +12,7 @@ const express = require('express');
 const path = require('path');
 const cors = require('cors');
 const { initDatabase } = require('./src/db/database');
-const browserManager = require('./src/rpa/browserManager');
+const browserManager = require('./src/platforms/alibaba1688/browserManager');
 const apiRoutes = require('./src/api/routes');
 const logger = require('./src/utils/logger');
 

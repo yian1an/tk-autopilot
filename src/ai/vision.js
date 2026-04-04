@@ -1,5 +1,6 @@
 const axios = require('axios');
 const config = require('../../config/default.json');
+const aestheticLearning = require('./aestheticLearning');
 
 const API_KEY = config.qwen.apiKey;
 const API_URL = config.qwen.apiUrl;
@@ -43,6 +44,21 @@ async function analyzeProductImage(imageUrl, productTitle, category) {
       return null;
     }
 
+    // 获取审美画像，增强评估提示
+    let profilePrompt = '';
+    try {
+      const profile = aestheticLearning.getProfile();
+      if (profile && profile.preferredStyles) {
+        profilePrompt = `\n\n【用户审美偏好参考】
+偏好风格: ${(profile.preferredStyles || []).join('、')}
+偏好颜色: ${(profile.preferredColors || []).join('、')}
+偏好价格: ¥${profile.preferredPriceRange?.min || '?'}-${profile.preferredPriceRange?.max || '?'}
+回避风格: ${(profile.avoidStyles || []).join('、')}
+审美关键词: ${(profile.aestheticKeywords || []).join('、')}
+请结合以上用户偏好进行评估，符合偏好的适当加分，不符合的适当减分。`;
+      }
+    } catch (e) { /* 无画像，跳过 */ }
+
     const response = await axios.post(API_URL, {
       model: MODEL,
       messages: [
@@ -71,7 +87,7 @@ totalScore的计算方式：5个维度分数相加 × 2，满分100分。
             },
             {
               type: 'text',
-              text: `商品标题：${productTitle}\n品类：${category || '时尚配饰'}\n请评估这个商品。`
+              text: `商品标题：${productTitle}\n品类：${category || '时尚配饰'}\n请评估这个商品。${profilePrompt}`
             }
           ]
         }

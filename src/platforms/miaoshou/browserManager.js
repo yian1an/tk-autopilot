@@ -1,44 +1,40 @@
 const { chromium } = require('playwright-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-chromium.use(StealthPlugin());
 const path = require('path');
 const os = require('os');
 
-const USER_DATA_DIR = path.join(os.homedir(), '.tk-autopilot-1688-data');
+chromium.use(StealthPlugin());
+
+// 妙手专用的用户数据目录，跟1688完全隔离
+const USER_DATA_DIR = path.join(os.homedir(), '.tk-autopilot-miaoshou-data');
 let browserContext = null;
-let progressData = { step: 0, status: 'idle', message: '' };
 
 module.exports = {
-  // 启动浏览器（有头，用户可见）
   async launch() {
-    // 防止重复启动——如果已有浏览器实例且没关闭，直接返回
     if (browserContext) {
       try {
-        // 检查浏览器是否还活着
         const pages = browserContext.pages();
         if (pages) return browserContext;
       } catch (e) {
-        // 浏览器已崩溃，清空引用继续启动新的
         browserContext = null;
       }
     }
 
-    console.log('[浏览器] 正在启动...');
+    console.log('[妙手浏览器] 启动中，用户数据目录:', USER_DATA_DIR);
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, {
       headless: false,
       proxy: { server: 'http://127.0.0.1:7890' },
-      viewport: { width: 1280, height: 800 },
+      viewport: { width: 1400, height: 900 },
       args: ['--no-first-run', '--no-default-browser-check']
     });
 
     const page = await browserContext.newPage();
-    await page.goto('https://www.1688.com', { timeout: 30000 }).catch(() => {});
-    console.log('[浏览器] 已启动并打开1688');
+    await page.goto('https://erp.91miaoshou.com/', { timeout: 60000, waitUntil: 'domcontentloaded' }).catch(() => {});
+    console.log('[妙手浏览器] 已打开妙手，请手动登录（输入账号密码+数字验证码）');
 
     return browserContext;
   },
 
-  // 获取浏览器（不自动启动，未启动时返回null）
   async getBrowser() {
     if (!browserContext) return null;
     try {
@@ -50,17 +46,15 @@ module.exports = {
     return null;
   },
 
-  // 检查浏览器是否在运行
+  async closeBrowser() {
+    if (browserContext) {
+      await browserContext.close().catch(() => {});
+      browserContext = null;
+      console.log('[妙手浏览器] 已关闭');
+    }
+  },
+
   getStatus() {
     return { connected: !!browserContext };
-  },
-
-  // 搜索进度
-  setProgress(step, status, message) {
-    progressData = { step, status, message };
-  },
-
-  getProgress() {
-    return progressData;
   }
 };

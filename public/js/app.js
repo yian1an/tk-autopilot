@@ -445,6 +445,7 @@ function renderProductCard(product, index) {
              onerror="handleImgError(this)">
         ${scoreBadge}
         ${product.recommended ? '<div class="recommend-tag">AI推荐</div>' : ''}
+        ${product.source ? `<div class="source-tag source-${product.source}">${product.source === 'miaoshou' ? '妙手' : '1688'}</div>` : ''}
       </div>
       <div class="card-body">
         <div class="card-title">${product.title}</div>
@@ -538,15 +539,22 @@ async function dismissProduct(productId) {
 let reviewStats = { pending: 0, approved: 0, skipped: 0, passRate: 0 };
 let reviewItems = [];
 
+let aestheticStats = { total: 0, approved: 0, skipped: 0, avgApprovedScore: 0, avgSkippedScore: 0 };
+let aestheticProfile = null;
+
 async function renderReview(container) {
   container.innerHTML = '<div class="loading-overlay"><div class="spinner"></div>\u52A0\u8F7D\u4E2D...</div>';
   try {
-    const [listData, statsData] = await Promise.all([
+    const [listData, statsData, aStats, aProfile] = await Promise.all([
       apiRequest('/review/list'),
       apiRequest('/stats/review'),
+      apiRequest('/aesthetic/stats'),
+      apiRequest('/aesthetic/profile'),
     ]);
     reviewItems = listData.items || [];
     reviewStats = statsData;
+    aestheticStats = aStats || aestheticStats;
+    aestheticProfile = aProfile?.profile || null;
     updateReviewBadge(reviewItems.length);
     renderReviewContent(container);
   } catch {
@@ -577,6 +585,20 @@ function renderReviewContent(container) {
       </div>
     </div>
   `;
+
+  // 审美学习统计条
+  if (aestheticStats.total > 0) {
+    html += `
+      <div class="aesthetic-bar">
+        <div class="aesthetic-badge">审美学习 <span>${aestheticStats.total}</span></div>
+        <div class="aesthetic-detail">
+          通过均分 <strong>${aestheticStats.avgApprovedScore}</strong>
+          &nbsp;|&nbsp;跳过均分 <strong>${aestheticStats.avgSkippedScore}</strong>
+        </div>
+        ${aestheticProfile ? `<div class="aesthetic-detail">${aestheticProfile.summary || ''}</div>` : ''}
+      </div>
+    `;
+  }
 
   if (reviewItems.length === 0) {
     html += `
@@ -660,7 +682,20 @@ async function handleReviewAction(productId, action) {
   card.classList.add(action === 'approve' ? 'slide-right' : 'slide-left');
 
   try {
-    await apiRequest(`/products/${productId}/${action}`, { method: 'POST' });
+    const item = reviewItems.find(i => i.id === Number(productId));
+    const productData = item ? {
+      id: (item.source || '').replace('1688_', ''),
+      title: item.title,
+      imageUrl: item.image_url,
+      price: item.cost_price,
+      category: '',
+      visionScore: item.filter_score,
+      ruleScore: item.filter_score,
+    } : {};
+    await apiRequest(`/products/${productId}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ productData }),
+    });
 
     // Update stats locally
     if (action === 'approve') {
@@ -941,6 +976,13 @@ function renderRules(container) {
         <button class="btn btn-save" id="btn-save-rules">\u4FDD\u5B58\u89C4\u5219</button>
       </div>
     </div>
+
+    <div class="panel" style="margin-top:12px">
+      <div class="panel-header"><h3>审美学习</h3></div>
+      <div id="aesthetic-section" style="padding:16px 20px">
+        <div class="loading-overlay"><div class="spinner"></div>加载中...</div>
+      </div>
+    </div>
   `;
 
   // Checkbox toggle
@@ -977,6 +1019,62 @@ function renderRules(container) {
 
   // Save
   document.getElementById('btn-save-rules').addEventListener('click', saveRules);
+
+  // Load aesthetic section
+  loadAestheticSection();
+}
+
+async function loadAestheticSection() {
+  const section = document.getElementById('aesthetic-section');
+  if (!section) return;
+  try {
+    const [stats, profileData] = await Promise.all([
+      apiRequest('/aesthetic/stats'),
+      apiRequest('/aesthetic/profile'),
+    ]);
+    const profile = profileData?.profile;
+    let html = `
+      <div class="aesthetic-profile-box">
+        <p>已学习 <strong>${stats.total || 0}</strong> 条记录（通过 ${stats.approved || 0} / 跳过 ${stats.skipped || 0}）</p>
+        <p>通过均分: <strong>${stats.avgApprovedScore || 0}</strong> &nbsp; 跳过均分: <strong>${stats.avgSkippedScore || 0}</strong></p>
+    `;
+    if (profile) {
+      html += `
+        <div style="margin-top:12px;padding:12px;background:var(--bg-input);border-radius:var(--radius-sm);border:1px solid var(--border)">
+          <p style="font-size:13px;color:var(--text-primary);margin-bottom:8px"><strong>审美画像</strong>（基于 ${profile.sampleCount || '?'} 条数据）</p>
+          <p style="font-size:12px;color:var(--text-secondary);line-height:1.6">${profile.summary || '暂无'}</p>
+          ${profile.preferredStyles ? `<p style="font-size:11px;color:var(--text-muted);margin-top:6px">偏好风格: ${profile.preferredStyles.join('、')}</p>` : ''}
+          ${profile.preferredColors ? `<p style="font-size:11px;color:var(--text-muted)">偏好颜色: ${profile.preferredColors.join('、')}</p>` : ''}
+          ${profile.avoidStyles ? `<p style="font-size:11px;color:var(--text-muted)">回避风格: ${profile.avoidStyles.join('、')}</p>` : ''}
+        </div>
+      `;
+    } else {
+      html += `<p style="font-size:12px;color:var(--text-muted);margin-top:8px">通过/跳过满10条后自动生成审美画像</p>`;
+    }
+    html += `
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button class="btn btn-primary btn-sm" id="btn-refresh-aesthetic">刷新画像</button>
+          <button class="btn btn-danger btn-sm" id="btn-clear-aesthetic">清除数据</button>
+        </div>
+      </div>
+    `;
+    section.innerHTML = html;
+
+    document.getElementById('btn-refresh-aesthetic')?.addEventListener('click', async () => {
+      showToast('正在刷新审美画像...');
+      await apiRequest('/aesthetic/refresh', { method: 'POST' });
+      loadAestheticSection();
+      showToast('审美画像已更新');
+    });
+    document.getElementById('btn-clear-aesthetic')?.addEventListener('click', async () => {
+      if (!confirm('确定清除所有审美学习数据？')) return;
+      await apiRequest('/aesthetic/clear', { method: 'POST' });
+      loadAestheticSection();
+      showToast('审美数据已清除');
+    });
+  } catch {
+    section.innerHTML = '<p style="color:var(--text-muted)">加载失败</p>';
+  }
 }
 
 function addKeyword(kw) {

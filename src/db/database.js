@@ -41,6 +41,10 @@ async function initDatabase() {
     'utf-8'
   );
   db.run(schema);
+
+  // 兼容旧数据库：确保 products 表有 source 列
+  try { db.run('ALTER TABLE products ADD COLUMN source TEXT NOT NULL DEFAULT \'1688\''); } catch (e) { /* 列已存在 */ }
+
   saveToFile();
   logger.info('数据库表结构已同步');
   return db;
