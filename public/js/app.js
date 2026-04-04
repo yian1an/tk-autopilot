@@ -9,7 +9,7 @@ let discoverMode = '1688'; // '1688' or 'miaoshou'
 let discoverState = { products: [], loading: false, keyword: '', category: '', stats: {} };
 let miaoshouState = {
   products: [], loading: false,
-  country: '马来西亚', category: '时尚配件', rankType: '热销榜', timeRange: '天榜',
+  country: '马来西亚', category: '时尚配件', rankType: '热销榜', timeRange: '天榜', maxItems: 20,
   allProducts: []
 };
 let rulesState = { minPrice: '', maxPrice: '', minSales: '', categories: [], keywords: [], threshold: 60, maxCompetitors: '' };
@@ -280,8 +280,14 @@ function renderMiaoshouDiscover(container, modeSwitch) {
           ${timeRanges.map(t => `<span class="filter-chip ${ms.timeRange === t ? 'active' : ''}" data-val="${t}">${t}</span>`).join('')}
         </div>
       </div>
+      <div class="filter-row">
+        <span class="filter-label">数量</span>
+        <div class="filter-options" id="ms-count">
+          ${[20, 50, 100].map(n => `<span class="filter-chip ${ms.maxItems === n ? 'active' : ''}" data-val="${n}">${n}条</span>`).join('')}
+        </div>
+      </div>
       <button class="btn btn-primary" id="btn-ms-fetch" style="width:100%;margin-top:8px" ${ms.loading ? 'disabled' : ''}>
-        ${ms.loading ? '\u6293\u53D6\u4E2D...' : '\u5F00\u59CB\u6293\u53D6'}
+        ${ms.loading ? '抓取中...' : '开始抓取'}
       </button>
     </div>
     <div id="ms-progress-panel"></div>
@@ -315,6 +321,12 @@ function renderMiaoshouDiscover(container, modeSwitch) {
     c.addEventListener('click', () => {
       ms.timeRange = c.dataset.val;
       document.querySelectorAll('#ms-time .filter-chip').forEach(x => x.classList.toggle('active', x.dataset.val === ms.timeRange));
+    });
+  });
+  document.querySelectorAll('#ms-count .filter-chip').forEach(c => {
+    c.addEventListener('click', () => {
+      ms.maxItems = parseInt(c.dataset.val);
+      document.querySelectorAll('#ms-count .filter-chip').forEach(x => x.classList.toggle('active', parseInt(x.dataset.val) === ms.maxItems));
     });
   });
 
@@ -404,7 +416,7 @@ async function doMiaoshouFetch() {
         category: miaoshouState.category,
         rankType: miaoshouState.rankType,
         timeRange: miaoshouState.timeRange,
-        maxItems: 100,
+        maxItems: miaoshouState.maxItems || 20,
       }),
     });
 
