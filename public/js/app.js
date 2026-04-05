@@ -439,21 +439,29 @@ async function doMiaoshouFetch() {
 
     miaoshouState.allProducts = hotData.items || [];
 
-    // Phase 2: batch find similar (auto pipeline)
+    // Phase 2: batch find similar (auto pipeline, 10分钟超时)
     if (miaoshouState.allProducts.length > 0) {
-      const batchData = await fetch(API_BASE + '/miaoshou/batch-find-similar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ products: miaoshouState.allProducts }),
-      }).then(r => r.json());
-
-      if (batchData.success && batchData.results) {
-        // Merge find-similar results into products
-        batchData.results.forEach((r, i) => {
-          if (i < miaoshouState.allProducts.length) {
-            miaoshouState.allProducts[i].findResult = r.findResult;
-          }
+      try {
+        const controller = new AbortController();
+        const fetchTimeout = setTimeout(() => controller.abort(), 600000);
+        const batchResp = await fetch(API_BASE + '/miaoshou/batch-find-similar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ products: miaoshouState.allProducts }),
+          signal: controller.signal,
         });
+        clearTimeout(fetchTimeout);
+        const batchData = await batchResp.json();
+
+        if (batchData.success && batchData.results) {
+          batchData.results.forEach((r, i) => {
+            if (i < miaoshouState.allProducts.length) {
+              miaoshouState.allProducts[i].findResult = r.findResult;
+            }
+          });
+        }
+      } catch (batchErr) {
+        console.error('找同款请求异常:', batchErr.message);
       }
     }
 
@@ -466,26 +474,30 @@ async function doMiaoshouFetch() {
     });
 
     if (matchedProducts.length > 0) {
-      const visionItems = matchedProducts
-        .filter(p => p.imageUrl)
-        .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: '\u65F6\u5C1A\u914D\u4EF6' }));
+      try {
+        const visionItems = matchedProducts
+          .filter(p => p.imageUrl)
+          .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: '时尚配件' }));
 
-      if (visionItems.length > 0) {
-        const vData = await apiRequest('/vision-score-batch', {
-          method: 'POST',
-          body: JSON.stringify({ items: visionItems }),
-        });
-        if (vData.success && vData.results) {
-          vData.results.forEach(r => {
-            const prod = miaoshouState.allProducts.find(p => p.id === r.id);
-            if (prod && r.score) {
-              prod.visionScore = r.score.totalScore;
-              prod.visionDetail = r.score.scores;
-              prod.visionSummary = r.score.summary;
-              prod.visionRecommendation = r.score.recommendation;
-            }
+        if (visionItems.length > 0) {
+          const vData = await apiRequest('/vision-score-batch', {
+            method: 'POST',
+            body: JSON.stringify({ items: visionItems }),
           });
+          if (vData.success && vData.results) {
+            vData.results.forEach(r => {
+              const prod = miaoshouState.allProducts.find(p => p.id === r.id);
+              if (prod && r.score) {
+                prod.visionScore = r.score.totalScore;
+                prod.visionDetail = r.score.scores;
+                prod.visionSummary = r.score.summary;
+                prod.visionRecommendation = r.score.recommendation;
+              }
+            });
+          }
         }
+      } catch (visionErr) {
+        console.error('视觉评分异常:', visionErr.message);
       }
     }
 
@@ -500,11 +512,11 @@ async function doMiaoshouFetch() {
 
   } catch (err) {
     clearInterval(pollTimer);
-    if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>\u6293\u53D6\u5931\u8D25: ${err.message}</p></div>`;
+    if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>抓取失败: ${err.message}</p></div>`;
   }
 
   miaoshouState.loading = false;
-  if (btn) { btn.disabled = false; btn.textContent = '\u5F00\u59CB\u6293\u53D6'; }
+  if (btn) { btn.disabled = false; btn.textContent = '开始抓取'; }
 }
 
 function renderMsStatsBar() {
