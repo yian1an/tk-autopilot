@@ -25,7 +25,13 @@ module.exports = {
       headless: false,
       proxy: { server: 'http://127.0.0.1:7890' },
       viewport: { width: 1400, height: 900 },
-      args: ['--no-first-run', '--no-default-browser-check']
+      args: [
+        '--no-first-run', '--no-default-browser-check',
+        '--disable-dev-shm-usage',     // 防止共享内存不足崩溃
+        '--disable-gpu',                // 减少GPU内存占用
+        '--disable-extensions',         // 禁用扩展
+        '--js-flags=--max-old-space-size=1024',  // 限制JS堆内存1GB
+      ]
     });
 
     const page = await browserContext.newPage();
@@ -55,6 +61,13 @@ module.exports = {
   },
 
   getStatus() {
-    return { connected: !!browserContext };
+    if (!browserContext) return { connected: false };
+    try {
+      browserContext.pages(); // 如果浏览器崩了这里会抛异常
+      return { connected: true };
+    } catch {
+      browserContext = null;
+      return { connected: false };
+    }
   }
 };

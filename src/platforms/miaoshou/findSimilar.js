@@ -153,17 +153,18 @@ async function _doFindSimilar(hotPage, product, rowOnPage) {
   }
 
   try {
-    // 等待结果页加载
-    await newPage.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
-    await sleep(3000);
+    // 等待结果页加载（只等domcontentloaded，不等networkidle，减少内存占用）
+    await newPage.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+    await sleep(2000);
 
     console.log(`[找同款] 同款页: ${newPage.url().slice(0, 60)}`);
 
-    // 找iframe
-    let frame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
-    if (!frame) {
-      await sleep(8000);
+    // 找iframe（最多等15秒）
+    let frame = null;
+    for (let retry = 0; retry < 5; retry++) {
       frame = newPage.frames().find(f => f.url().includes('aibuy.1688.com'));
+      if (frame) break;
+      await sleep(3000);
     }
     if (!frame) {
       await newPage.close().catch(() => {});
@@ -244,10 +245,17 @@ async function batchFindSimilar(products, hotPage) {
   const ITEMS_PER_PAGE = 20;
 
   for (let i = 0; i < products.length; i++) {
-    if (hotPage.isClosed()) {
-      console.log('[找同款] hotPage关闭，停止');
+    // 检查浏览器是否还活着（不只是page，检查整个context）
+    let browserDead = false;
+    try {
+      if (hotPage.isClosed()) browserDead = true;
+      else hotPage.context().pages(); // 如果context崩了这里会抛异常
+    } catch { browserDead = true; }
+
+    if (browserDead) {
+      console.log('[找同款] 浏览器已崩溃，停止批量处理');
       for (let j = i; j < products.length; j++)
-        results.push({ product: products[j], findResult: { status: 'error', error: 'page closed' } });
+        results.push({ product: products[j], findResult: { status: 'error', error: '浏览器崩溃' } });
       break;
     }
 
@@ -277,7 +285,10 @@ async function batchFindSimilar(products, hotPage) {
     results.push({ product: products[i], findResult: result });
 
     console.log(`[找同款] #${i + 1}/${products.length} → ${result.status}`);
-    await sleep(1500);
+
+    // 确保清理残留tab，减少内存压力
+    await closeExtraTabs(hotPage);
+    await sleep(1000);
   }
 
   const autoMatched = results.filter(r => r.findResult?.status === 'auto_match').length;
