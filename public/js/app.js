@@ -583,14 +583,15 @@ function renderMiaoshouCard(product, index) {
         <span class="match-badge ${matchBadgeClass}">${matchBadgeText}</span>
         <span class="match-confidence">\u7F6E\u4FE1\u5EA6: ${bestMatch.comparison?.confidence || '?'}/10</span>
       </div>
-      <a class="match-link" href="${bestMatch.sourceUrl || '#'}" target="_blank" rel="noopener">
-        <img class="match-img" src="${bestMatch.imageUrl || '/images/placeholder.svg'}" alt="" referrerPolicy="no-referrer" onerror="this.src='/images/placeholder.svg'">
+      <div class="match-link-row">
+        <img class="match-img" src="${bestMatch.imageUrl || '/images/placeholder.svg'}" alt="" referrerPolicy="no-referrer" onerror="this.src='/images/placeholder.svg'" onclick="event.stopPropagation(); showImagePreview('${(bestMatch.imageUrl || '').replace(/'/g, "\\'")}', '1688同款')">
         <div class="match-detail">
           <div class="match-title">${(bestMatch.title || '').slice(0, 40)}</div>
           <div class="match-price">${bestMatch.price || ''}</div>
           <div class="match-supplier">${bestMatch.supplier || ''}</div>
+          ${bestMatch.sourceUrl ? `<a class="match-buy-link" href="${bestMatch.sourceUrl}" target="_blank" rel="noopener">去1688采购 \u2192</a>` : ''}
         </div>
-      </a>
+      </div>
       ${bestMatch.comparison?.reason ? `<div class="match-reason">${bestMatch.comparison.reason}</div>` : ''}
       ${isConfirm ? `
         <div class="match-confirm-panel">
@@ -613,10 +614,11 @@ function renderMiaoshouCard(product, index) {
         <div class="ms-card-rank">
           <span class="rank-badge">${product.rank || index + 1}</span>
         </div>
-        <div class="ms-card-image">
+        <div class="ms-card-image" onclick="showImagePreview('${(product.imageUrl || '').replace(/'/g, "\\'")}', '${(product.title || '').replace(/'/g, "\\'").slice(0, 50)}')">
           <img src="${product.imageUrl || '/images/placeholder.svg'}" alt="${product.title}" loading="lazy"
                referrerPolicy="no-referrer" onerror="handleImgError(this)"
                data-original-url="${product.imageUrl || ''}" data-product-id="${product.id}" data-retry="0">
+          <div class="zoom-hint">\u{1F50D}</div>
         </div>
         <div class="ms-card-body">
           <div class="card-title">${product.title}</div>
@@ -958,6 +960,32 @@ function renderProductCard(product, index) {
 }
 
 // ===== 图片三层降级 =====
+// ===== 图片预览 Lightbox =====
+function showImagePreview(imageUrl, title) {
+  if (!imageUrl) return;
+  let overlay = document.getElementById('image-preview-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'image-preview-overlay';
+    overlay.className = 'image-preview-overlay';
+    overlay.innerHTML = `
+      <div class="image-preview-close" onclick="closeImagePreview()">\u2715</div>
+      <div class="image-preview-title" id="preview-title"></div>
+      <img class="image-preview-img" id="preview-img" referrerPolicy="no-referrer">
+    `;
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeImagePreview(); });
+    document.body.appendChild(overlay);
+  }
+  document.getElementById('preview-img').src = imageUrl;
+  document.getElementById('preview-title').textContent = title || '';
+  overlay.classList.add('show');
+}
+
+function closeImagePreview() {
+  const overlay = document.getElementById('image-preview-overlay');
+  if (overlay) overlay.classList.remove('show');
+}
+
 function handleImgError(img) {
   const originalUrl = img.dataset.originalUrl || '';
   const productId = img.dataset.productId || '';

@@ -1963,11 +1963,28 @@ body::before {
   overflow: hidden;
   flex-shrink: 0;
   background: var(--bg-secondary);
+  position: relative;
+  cursor: pointer;
 }
 .ms-card-image img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 0.2s;
+}
+.ms-card-image:hover img {
+  transform: scale(1.08);
+}
+.zoom-hint {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  font-size: 10px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.ms-card-image:hover .zoom-hint {
+  opacity: 0.7;
 }
 .ms-card-body {
   flex: 1;
@@ -2034,19 +2051,13 @@ body::before {
   color: var(--text-muted);
   font-family: var(--font-mono);
 }
-.match-link {
+.match-link-row {
   display: flex;
   gap: 10px;
-  text-decoration: none;
-  color: inherit;
   padding: 8px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  transition: border-color 0.2s;
-}
-.match-link:hover {
-  border-color: var(--accent);
 }
 .match-img {
   width: 48px;
@@ -2055,6 +2066,22 @@ body::before {
   object-fit: cover;
   background: var(--bg-secondary);
   flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.2s;
+}
+.match-img:hover {
+  transform: scale(1.15);
+}
+.match-buy-link {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+.match-buy-link:hover {
+  text-decoration: underline;
 }
 .match-detail {
   flex: 1;
@@ -2109,4 +2136,45 @@ body::before {
   font-size: 10px;
   padding: 3px 8px;
   border-radius: 4px;
+}
+
+/* ===== Image Preview Lightbox ===== */
+.image-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.85);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+.image-preview-overlay.show {
+  opacity: 1;
+  pointer-events: all;
+}
+.image-preview-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  font-size: 28px;
+  color: #fff;
+  cursor: pointer;
+  z-index: 1001;
+}
+.image-preview-title {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-bottom: 12px;
+  max-width: 80%;
+  text-align: center;
+}
+.image-preview-img {
+  max-width: 90vw;
+  max-height: 80vh;
+  border-radius: 8px;
+  box-shadow: 0 8px 40px rgba(0,0,0,0.5);
 }
