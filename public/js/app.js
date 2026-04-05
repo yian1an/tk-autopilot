@@ -465,8 +465,6 @@ async function doMiaoshouFetch() {
       }
     }
 
-    clearInterval(pollTimer);
-
     // Phase 3: vision score for matched products
     const matchedProducts = miaoshouState.allProducts.filter(p => {
       const fr = p.findResult;
@@ -474,16 +472,25 @@ async function doMiaoshouFetch() {
     });
 
     if (matchedProducts.length > 0) {
+      // 更新进度面板显示视觉评分阶段
+      updateMsProgressStep(6, 'running', `AI视觉评估中... (${matchedProducts.length}个商品)`);
+
       try {
         const visionItems = matchedProducts
           .filter(p => p.imageUrl)
           .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: '时尚配件' }));
 
         if (visionItems.length > 0) {
-          const vData = await apiRequest('/vision-score-batch', {
+          const visionController = new AbortController();
+          const visionTimeout = setTimeout(() => visionController.abort(), 600000);
+          const vResp = await fetch(API_BASE + '/vision-score-batch', {
             method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ items: visionItems }),
+            signal: visionController.signal,
           });
+          clearTimeout(visionTimeout);
+          const vData = await vResp.json();
           if (vData.success && vData.results) {
             vData.results.forEach(r => {
               const prod = miaoshouState.allProducts.find(p => p.id === r.id);
@@ -500,6 +507,9 @@ async function doMiaoshouFetch() {
         console.error('视觉评分异常:', visionErr.message);
       }
     }
+
+    clearInterval(pollTimer);
+    updateMsProgressStep(7, 'done', `完成！找到${matchedProducts.length}个可采集商品`);
 
     // Filter: only show auto_match and need_confirm
     miaoshouState.products = miaoshouState.allProducts.filter(p => {

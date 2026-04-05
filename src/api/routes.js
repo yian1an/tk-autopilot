@@ -271,6 +271,7 @@ router.post('/vision-score', async (req, res) => {
 
 // 批量视觉评分（串行，避免API限流）
 router.post('/vision-score-batch', async (req, res) => {
+  req.setTimeout(600000); // 10分钟超时
   try {
     const { items } = req.body;
     if (!items || !items.length) return res.json({ success: true, results: [] });
