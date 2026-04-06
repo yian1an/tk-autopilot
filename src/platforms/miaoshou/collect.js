@@ -2,6 +2,47 @@ const miaoshouBrowser = require('./browserManager');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+/**
+ * 等待并点击弹出对话框中的"确定/确认"按钮
+ * 妙手用jx-dialog（Element UI风格），按钮在 .jx-dialog__footer 或 .jx-button--primary 内
+ */
+async function clickConfirmDialog(page) {
+  // 等待对话框出现
+  for (let i = 0; i < 10; i++) {
+    await sleep(300);
+    const found = await page.evaluate(() => {
+      // 找visible的对话框（jx-dialog或modal）
+      const dialogs = document.querySelectorAll('.jx-dialog, .jx-message-box, [class*="dialog"], [class*="modal"]');
+      for (const dialog of dialogs) {
+        if (dialog.offsetParent === null) continue; // 不可见
+        // 在对话框内找确定按钮
+        const buttons = dialog.querySelectorAll('button');
+        for (const btn of buttons) {
+          const txt = btn.textContent.trim();
+          if ((txt === '确定' || txt === '确认' || txt === '确认采集' || txt.includes('确定') || txt.includes('确认')) && btn.offsetParent !== null) {
+            // 优先点primary按钮
+            if (btn.className.includes('primary') || buttons.length === 1) {
+              btn.click();
+              return true;
+            }
+          }
+        }
+        // 没找到primary，点第一个匹配的
+        for (const btn of buttons) {
+          const txt = btn.textContent.trim();
+          if ((txt === '确定' || txt === '确认') && btn.offsetParent !== null) {
+            btn.click();
+            return true;
+          }
+        }
+      }
+      return false;
+    }).catch(() => false);
+    if (found) return true;
+  }
+  return false;
+}
+
 module.exports = {
 
   /**
@@ -47,9 +88,21 @@ module.exports = {
         throw new Error('未找到该行的"采集"按钮');
       }
 
+      await sleep(2000);
+
+      // 等待并点击弹出的"确认"对话框按钮
+      // 妙手用Element UI/jx-dialog，按钮文本通常是"确定"或"确认"
+      const confirmClicked = await clickConfirmDialog(hotPage);
+      if (!confirmClicked) {
+        await hotPage.screenshot({ path: 'debug-collect-no-confirm.png' }).catch(() => {});
+        console.log('[采集] 警告: 未找到确认对话框（可能不需要确认）');
+      } else {
+        console.log('[采集] 已点击确认按钮');
+      }
+
       await sleep(2500);
 
-      // 检测是否弹出了对话框/通知
+      // 检测结果消息
       const result = await hotPage.evaluate(() => {
         const messages = document.querySelectorAll('.jx-message, .jx-notification, [class*="message"], [class*="notification"]');
         for (const m of messages) {
@@ -60,7 +113,7 @@ module.exports = {
       }).catch(() => ({ hasMessage: false }));
 
       console.log('[采集] 已点击采集:', product.title?.slice(0, 30), result.hasMessage ? `提示: ${result.text}` : '');
-      return { success: true, message: result.text || '已点击采集' };
+      return { success: true, message: result.text || '采集成功' };
 
     } catch (error) {
       console.error('[采集] 热销榜采集失败:', error.message);
@@ -163,7 +216,13 @@ module.exports = {
         throw new Error('未找到"采集并自动认领"按钮');
       }
 
-      await sleep(4000);
+      await sleep(2000);
+
+      // 点击可能弹出的确认对话框
+      const confirmClicked = await clickConfirmDialog(page);
+      if (confirmClicked) console.log('[采集] 已点击确认对话框');
+
+      await sleep(3000);
       await page.screenshot({ path: 'debug-collect-result.png' }).catch(() => {});
 
       // 检测结果消息
