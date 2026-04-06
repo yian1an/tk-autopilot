@@ -172,6 +172,32 @@ router.post('/miaoshou/collect-hot', async (req, res) => {
   }
 });
 
+// 妙手批量采集
+router.post('/miaoshou/batch-collect', async (req, res) => {
+  try {
+    const { items } = req.body || {};
+    if (!items || items.length === 0) return res.json({ success: true, results: [], summary: { total: 0, success: 0, failed: 0 } });
+    if (!miaoshouHotPage || miaoshouHotPage.isClosed()) {
+      return res.json({ success: false, message: '热销榜页面已关闭，请重新抓取' });
+    }
+    req.setTimeout(items.length * 15000 + 30000); // 每项15秒+缓冲
+
+    const results = [];
+    let success = 0, failed = 0;
+    for (let i = 0; i < items.length; i++) {
+      const { rowOnPage, product } = items[i] || {};
+      const r = await miaoshouCollect.collectFromHotList(miaoshouHotPage, product || {}, rowOnPage);
+      results.push(r);
+      if (r.success) success++; else failed++;
+      if (i < items.length - 1) await new Promise(rsv => setTimeout(rsv, 2000));
+    }
+    res.json({ success: true, results, summary: { total: items.length, success, failed } });
+  } catch (err) {
+    logger.error('批量采集失败', err);
+    res.json({ success: false, message: err.message });
+  }
+});
+
 // 1688链接采集到妙手
 router.post('/collect/from-1688', async (req, res) => {
   try {

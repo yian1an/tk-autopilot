@@ -558,7 +558,20 @@ function renderMiaoshouProducts() {
     listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u{1F50D}</div><p>\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u5546\u54C1</p></div>';
     return;
   }
-  listEl.innerHTML = `<div class="ms-product-list">${products.map((p, i) => renderMiaoshouCard(p, i)).join('')}</div>`;
+
+  // 批量操作栏
+  const batchBarHtml = `
+    <div class="ms-batch-bar">
+      <label class="ms-batch-checkbox">
+        <input type="checkbox" id="ms-select-all">
+        <span class="ms-batch-label">全选</span>
+      </label>
+      <span class="ms-batch-count">已选 <strong id="ms-selected-count">0</strong> 个</span>
+      <button class="btn btn-collect btn-batch-collect" id="btn-batch-collect" disabled>\u{1F680} 批量采集</button>
+    </div>
+  `;
+
+  listEl.innerHTML = batchBarHtml + `<div class="ms-product-list">${products.map((p, i) => renderMiaoshouCard(p, i)).join('')}</div>`;
 
   // Bind confirm/reject
   listEl.querySelectorAll('.btn-ms-confirm').forEach(btn => {
@@ -567,12 +580,96 @@ function renderMiaoshouProducts() {
   listEl.querySelectorAll('.btn-ms-reject').forEach(btn => {
     btn.addEventListener('click', () => rejectMatch(btn.dataset.id));
   });
-  listEl.querySelectorAll('.btn-collect').forEach(btn => {
+  listEl.querySelectorAll('.btn-collect:not(.btn-batch-collect)').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
       doMiaoshouCollect(btn.dataset.id, btn);
     });
   });
+
+  // Bind 复选框
+  listEl.querySelectorAll('.ms-card-checkbox input').forEach(cb => {
+    cb.addEventListener('change', updateBatchSelection);
+  });
+  document.getElementById('ms-select-all')?.addEventListener('change', toggleSelectAll);
+  document.getElementById('btn-batch-collect')?.addEventListener('click', doBatchCollect);
+  updateBatchSelection();
+}
+
+function updateBatchSelection() {
+  const checked = document.querySelectorAll('.ms-card-checkbox input:checked');
+  const count = checked.length;
+  const countEl = document.getElementById('ms-selected-count');
+  if (countEl) countEl.textContent = count;
+  const btn = document.getElementById('btn-batch-collect');
+  if (btn) btn.disabled = count === 0;
+
+  // 同步全选状态
+  const all = document.querySelectorAll('.ms-card-checkbox input');
+  const selectAll = document.getElementById('ms-select-all');
+  if (selectAll && all.length > 0) {
+    selectAll.checked = checked.length === all.length;
+  }
+}
+
+function toggleSelectAll(e) {
+  const check = e.target.checked;
+  document.querySelectorAll('.ms-card-checkbox input').forEach(cb => { cb.checked = check; });
+  updateBatchSelection();
+}
+
+async function doBatchCollect() {
+  const checked = [...document.querySelectorAll('.ms-card-checkbox input:checked')];
+  if (checked.length === 0) return;
+
+  const items = checked.map(cb => {
+    const card = cb.closest('.ms-card');
+    const productId = card?.dataset.id;
+    const product = miaoshouState.products.find(p => p.id === productId);
+    return { product, productId, card };
+  }).filter(x => x.product);
+
+  const btn = document.getElementById('btn-batch-collect');
+  if (btn) { btn.disabled = true; btn.textContent = `批量采集中... (0/${items.length})`; }
+
+  let success = 0, failed = 0;
+  for (let i = 0; i < items.length; i++) {
+    const { product, productId, card } = items[i];
+    if (btn) btn.textContent = `批量采集中... (${i + 1}/${items.length})`;
+
+    try {
+      const res = await apiRequest('/miaoshou/collect-hot', {
+        method: 'POST',
+        body: JSON.stringify({ rowOnPage: product._rowOnPage, product: { title: product.title } }),
+      });
+      if (res.success) {
+        success++;
+        // 卡片上的单个采集按钮变为已采集
+        const collectBtn = card?.querySelector('.btn-collect:not(.btn-batch-collect)');
+        if (collectBtn) {
+          collectBtn.textContent = '\u2705 已采集';
+          collectBtn.classList.add('btn-collected');
+          collectBtn.disabled = true;
+        }
+        // 隐藏复选框
+        const cbWrapper = card?.querySelector('.ms-card-checkbox');
+        if (cbWrapper) cbWrapper.style.display = 'none';
+      } else {
+        failed++;
+        showToast(`#${i + 1} ${res.message}`, 'error');
+      }
+    } catch (err) {
+      failed++;
+      showToast(`#${i + 1} ${err.message}`, 'error');
+    }
+
+    // 间隔2秒，避免操作太快
+    if (i < items.length - 1) await sleep(2000);
+  }
+
+  if (btn) { btn.disabled = false; btn.textContent = '\u{1F680} 批量采集'; }
+  showToast(`批量采集完成：成功${success}个，失败${failed}个`);
+  updateBatchSelection();
 }
 
 async function doMiaoshouCollect(productId, btn) {
@@ -645,6 +742,11 @@ function renderMiaoshouCard(product, index) {
   return `
     <div class="ms-card" style="animation-delay:${index * 0.04}s" data-id="${product.id}">
       <div class="ms-card-main">
+        ${isAuto ? `
+          <label class="ms-card-checkbox">
+            <input type="checkbox">
+          </label>
+        ` : ''}
         <div class="ms-card-rank">
           <span class="rank-badge">${product.rank || index + 1}</span>
         </div>

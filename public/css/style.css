@@ -2169,6 +2169,67 @@ body::before {
   transform: none;
 }
 
+/* ===== 批量采集操作栏 ===== */
+.ms-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  backdrop-filter: blur(8px);
+}
+.ms-batch-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.ms-batch-checkbox input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-green);
+  cursor: pointer;
+}
+.ms-batch-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.ms-batch-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex: 1;
+}
+.ms-batch-count strong {
+  color: var(--accent-green);
+  font-family: var(--font-mono);
+}
+.btn-batch-collect {
+  width: auto !important;
+  padding: 8px 16px !important;
+  font-size: 12px !important;
+}
+
+/* 商品卡片复选框 */
+.ms-card-checkbox {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  cursor: pointer;
+}
+.ms-card-checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent-green);
+  cursor: pointer;
+}
+
 /* ===== Image Preview Lightbox ===== */
 .image-preview-overlay {
   position: fixed;
