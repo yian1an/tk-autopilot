@@ -535,11 +535,13 @@ function renderMsStatsBar() {
   const total = miaoshouState.allProducts.length;
   const matched = miaoshouState.products.filter(p => p.findResult?.status === 'auto_match').length;
   const confirm = miaoshouState.products.filter(p => p.findResult?.status === 'need_confirm').length;
+  const totalMatched = matched + confirm;
   bar.innerHTML = `
     <div class="ms-stats-bar">
-      <span>\u5171\u6293\u53D6 <strong>${total}</strong> \u4E2A</span>
-      <span>\u81EA\u52A8\u5339\u914D <strong class="text-green">${matched}</strong></span>
-      <span>\u5F85\u786E\u8BA4 <strong class="text-orange">${confirm}</strong></span>
+      <span>共检索 <strong>${total}</strong> 个热销商品</span>
+      <span>→ 找到同款 <strong>${totalMatched}</strong> 个</span>
+      <span>→ 可采集 <strong class="text-green">${matched}</strong> 个</span>
+      <span>→ 待确认 <strong class="text-orange">${confirm}</strong> 个</span>
     </div>
   `;
 }
@@ -561,10 +563,10 @@ function renderMiaoshouProducts() {
   listEl.querySelectorAll('.btn-ms-reject').forEach(btn => {
     btn.addEventListener('click', () => rejectMatch(btn.dataset.id));
   });
-  listEl.querySelectorAll('.btn-add').forEach(btn => {
+  listEl.querySelectorAll('.btn-collect').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
-      addMsToReview(btn.dataset.id);
+      showToast('采集功能即将上线');
     });
   });
 }
@@ -595,8 +597,8 @@ function renderMiaoshouCard(product, index) {
       ${bestMatch.comparison?.reason ? `<div class="match-reason">${bestMatch.comparison.reason}</div>` : ''}
       ${isConfirm ? `
         <div class="match-confirm-panel">
-          <button class="btn btn-sm btn-accent btn-ms-confirm" data-id="${product.id}">\u786E\u8BA4\u5339\u914D</button>
-          <button class="btn btn-sm btn-ghost btn-ms-reject" data-id="${product.id}">\u4E0D\u5339\u914D</button>
+          <button class="btn btn-sm btn-accent btn-ms-confirm" data-id="${product.id}">确认并采集</button>
+          <button class="btn btn-sm btn-ghost btn-ms-reject" data-id="${product.id}">不是同款</button>
         </div>
       ` : ''}
     </div>
@@ -634,9 +636,11 @@ function renderMiaoshouCard(product, index) {
         </div>
       </div>
       ${matchHtml}
-      <div class="ms-card-actions">
-        <button class="btn btn-add btn-sm" data-id="${product.id}">+ \u52A0\u5165\u5BA1\u6838</button>
-      </div>
+      ${isAuto ? `
+        <div class="ms-card-actions">
+          <button class="btn btn-collect btn-sm" data-id="${product.id}">\u{1F680} 一键采集</button>
+        </div>
+      ` : ''}
     </div>
   `;
 }

@@ -2138,6 +2138,29 @@ body::before {
   border-radius: 4px;
 }
 
+/* ===== 一键采集按钮 ===== */
+.btn-collect {
+  width: 100%;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  font-weight: 700;
+  border: none;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+  box-shadow: 0 2px 8px rgba(16,185,129,0.25);
+}
+.btn-collect:hover {
+  background: linear-gradient(135deg, #059669, #047857);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(16,185,129,0.35);
+}
+.btn-collect:active {
+  transform: translateY(0);
+}
+
 /* ===== Image Preview Lightbox ===== */
 .image-preview-overlay {
   position: fixed;
