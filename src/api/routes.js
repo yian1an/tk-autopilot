@@ -198,6 +198,106 @@ router.post('/miaoshou/batch-collect', async (req, res) => {
   }
 });
 
+// 路径1采集诊断（临时，可删除）
+router.get('/debug/path1', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.json({ error: '浏览器未连接' });
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const result = { steps: [] };
+    const page = await ctx.newPage();
+
+    await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-path1-init.png' }).catch(() => {});
+
+    // 步骤a: 找"产品"导航
+    const navItems = await page.evaluate(() => {
+      const items = document.querySelectorAll('li.nav-item, header li, nav li, .nav-menu li');
+      return [...items].slice(0, 20).map(el => ({
+        tag: el.tagName, cls: el.className.toString().slice(0, 80),
+        text: el.textContent.trim().slice(0, 30)
+      }));
+    });
+    result.steps.push({ step: 'a-nav-items', data: navItems });
+
+    const productClicked = await page.evaluate(() => {
+      // 优先用nav-item-goods class
+      let target = document.querySelector('li.nav-item-goods');
+      if (target) { target.click(); return 'nav-item-goods'; }
+      // 备选: 找文本为"产品"的nav-item
+      const items = document.querySelectorAll('li.nav-item, header li, nav li');
+      for (const el of items) {
+        if (el.textContent.trim() === '产品') { el.click(); return 'text-match'; }
+      }
+      return null;
+    });
+    result.steps.push({ step: 'a-clicked', data: productClicked });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-path1-step-a.png' }).catch(() => {});
+
+    // 步骤b: hover/click后找下拉菜单中的"产品采集"
+    const dropdownItems = await page.evaluate(() => {
+      const els = document.querySelectorAll('a, span, li, div');
+      return [...els]
+        .filter(el => el.textContent.trim() === '产品采集' && el.children.length <= 2)
+        .slice(0, 5)
+        .map(el => ({
+          tag: el.tagName, cls: el.className.toString().slice(0, 80),
+          visible: el.offsetParent !== null,
+          parent: el.parentElement?.className?.toString().slice(0, 60)
+        }));
+    });
+    result.steps.push({ step: 'b-dropdown-items', data: dropdownItems });
+
+    const collectClicked = await page.evaluate(() => {
+      const els = document.querySelectorAll('a, span, li');
+      for (const el of els) {
+        if (el.textContent.trim() === '产品采集' && el.offsetParent !== null) {
+          el.click();
+          return el.tagName + '.' + el.className.toString().slice(0, 60);
+        }
+      }
+      return null;
+    });
+    result.steps.push({ step: 'b-clicked', data: collectClicked });
+    await sleep(4000);
+    result.steps.push({ step: 'b-url', data: page.url() });
+    await page.screenshot({ path: 'debug-path1-step-b.png' }).catch(() => {});
+
+    // 步骤c: 找输入框
+    const inputs = await page.evaluate(() => {
+      const els = document.querySelectorAll('input, textarea');
+      return [...els].map(el => ({
+        tag: el.tagName, type: el.type || '', placeholder: el.placeholder || '',
+        cls: el.className.toString().slice(0, 80),
+        visible: el.offsetParent !== null
+      }));
+    });
+    result.steps.push({ step: 'c-inputs', data: inputs });
+
+    // 步骤e: 找按钮
+    const buttons = await page.evaluate(() => {
+      const els = document.querySelectorAll('button');
+      return [...els].slice(0, 30).map(el => ({
+        text: el.textContent.trim().slice(0, 30),
+        cls: el.className.toString().slice(0, 80),
+        visible: el.offsetParent !== null
+      })).filter(b => b.text);
+    });
+    result.steps.push({ step: 'e-buttons', data: buttons });
+
+    await page.screenshot({ path: 'debug-path1-step-c.png' }).catch(() => {});
+    require('fs').writeFileSync('debug-path1-page.html', await page.content());
+
+    await page.close();
+    res.json(result);
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
 // 1688链接采集到妙手
 router.post('/collect/from-1688', async (req, res) => {
   try {

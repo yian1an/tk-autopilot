@@ -178,43 +178,43 @@ module.exports = {
       console.log('[采集] 当前URL:', page.url());
       await page.screenshot({ path: 'debug-collect-page.png' }).catch(() => {});
 
-      // 步骤c: 找输入框并填入URL
-      const linkInput = await page.$(
-        'textarea[placeholder*="链接"], textarea[placeholder*="url"], textarea[placeholder*="商品"], ' +
-        'input[placeholder*="链接"], input[placeholder*="url"], input[placeholder*="商品"]'
-      );
+      // 步骤c: 找输入框 — 妙手用 textarea.jx-textarea__inner
+      const linkInput = await page.$('textarea.jx-textarea__inner');
       if (!linkInput) {
-        // 打印所有input/textarea帮助调试
-        const inputs = await page.$$eval('input, textarea', els =>
-          els.map(el => ({ tag: el.tagName, type: el.type, placeholder: el.placeholder || '' }))
-        );
-        console.log('[采集] 页面所有输入框:', JSON.stringify(inputs));
         await page.screenshot({ path: 'debug-collect-input.png' }).catch(() => {});
         throw new Error('未找到链接输入框');
       }
 
       await linkInput.click();
       await linkInput.fill('');
-      await linkInput.fill(product1688Url);
-      await sleep(1000);
+      await linkInput.type(product1688Url, { delay: 30 });
+      await sleep(1500);
 
-      // 步骤d: 点击"采集并自动认领"按钮
+      // 步骤d: 点击"采集并自动认领"按钮 — class包含 collect-button
       const submitClicked = await page.evaluate(() => {
-        const btns = document.querySelectorAll('button, span');
+        // 优先用class选择器
+        const collectBtn = document.querySelector('button.collect-button');
+        if (collectBtn && !collectBtn.disabled && collectBtn.offsetParent !== null) {
+          collectBtn.click();
+          return 'class-match';
+        }
+        // 备选: 文本匹配
+        const btns = document.querySelectorAll('button');
         for (const btn of btns) {
           const txt = btn.textContent.trim();
-          if ((txt === '采集并自动认领' || txt === '采集' || txt.includes('采集并')) && btn.offsetParent !== null) {
-            const clickable = btn.tagName === 'BUTTON' ? btn : btn.closest('button');
-            if (clickable) { clickable.click(); return true; }
+          if (txt === '采集并自动认领' && !btn.disabled && btn.offsetParent !== null) {
+            btn.click();
+            return 'text-match';
           }
         }
-        return false;
+        return null;
       });
 
       if (!submitClicked) {
         await page.screenshot({ path: 'debug-collect-submit.png' }).catch(() => {});
-        throw new Error('未找到"采集并自动认领"按钮');
+        throw new Error('未找到"采集并自动认领"按钮或按钮被禁用');
       }
+      console.log('[采集] 已点击采集按钮:', submitClicked);
 
       await sleep(2000);
 
