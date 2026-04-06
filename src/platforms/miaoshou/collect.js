@@ -136,6 +136,16 @@ module.exports = {
       await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' });
       await sleep(2000);
 
+      // 检测是否在登录页
+      const currentUrl = page.url();
+      const hasLoginField = await page.$('input[type="password"]').catch(() => null);
+      if (currentUrl.includes('login') || hasLoginField || !currentUrl.includes('welcome')) {
+        await page.close().catch(() => {});
+        const err = new Error('妙手浏览器已启动，请先在浏览器中登录妙手，登录后再点击采集');
+        err.needLogin = true;
+        throw err;
+      }
+
       // 步骤a: 点击顶部导航"产品" — 用 evaluate 精确文本匹配
       const productClicked = await page.evaluate(() => {
         const items = document.querySelectorAll('li.nav-item-goods, li[class*="nav-item"][class*="goods"]');

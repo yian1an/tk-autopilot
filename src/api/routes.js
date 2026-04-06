@@ -303,9 +303,19 @@ router.post('/collect/from-1688', async (req, res) => {
   try {
     const { url } = req.body || {};
     if (!url) return res.json({ success: false, message: '缺少url' });
+
+    // 自动启动妙手浏览器（如未启动）
     const status = miaoshouBrowser.getStatus();
     if (!status.connected) {
-      return res.json({ success: false, message: '请先在"妙手热销"模式启动妙手浏览器' });
+      console.log('[采集] 妙手浏览器未启动，自动启动...');
+      // 先关掉1688浏览器避免冲突
+      try { await browserManager.close(); } catch {}
+      try {
+        await miaoshouBrowser.launch();
+        await new Promise(r => setTimeout(r, 3000));
+      } catch (e) {
+        return res.json({ success: false, message: '启动妙手浏览器失败: ' + e.message });
+      }
     }
     const result = await miaoshouCollect.collectFrom1688Link(url);
     res.json(result);
