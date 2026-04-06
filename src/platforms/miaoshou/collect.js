@@ -1,0 +1,189 @@
+const miaoshouBrowser = require('./browserManager');
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+module.exports = {
+
+  /**
+   * 路径2：在妙手热销榜页面点击商品行右边的"采集"链接
+   * @param {Page} hotPage - 热销榜页面（保留状态）
+   * @param {Object} product - 商品数据（用于日志）
+   * @param {number} rowOnPage - 当前页内行索引
+   */
+  async collectFromHotList(hotPage, product, rowOnPage) {
+    try {
+      console.log('[采集] 热销榜采集:', product.title?.slice(0, 30));
+
+      if (!hotPage || hotPage.isClosed()) {
+        throw new Error('热销榜页面已关闭，请重新抓取');
+      }
+
+      const rows = await hotPage.$$('tr.jx-table__row');
+      if (rowOnPage >= rows.length) {
+        throw new Error(`行索引${rowOnPage}超出范围(共${rows.length}行)`);
+      }
+
+      const row = rows[rowOnPage];
+      await row.scrollIntoViewIfNeeded();
+      await sleep(500);
+
+      // "采集"按钮在操作列(cell 16)，跟"找同款"在同一区域
+      // 通过 evaluate 在行内找精确文本"采集"的可点击元素
+      const clicked = await row.evaluate((rowEl) => {
+        // 查找操作列里的所有可点击元素，匹配纯文本"采集"
+        const candidates = rowEl.querySelectorAll('a, span, button, div');
+        for (const el of candidates) {
+          const txt = el.textContent.trim();
+          if (txt === '采集' && el.offsetParent !== null) {
+            el.click();
+            return true;
+          }
+        }
+        return false;
+      });
+
+      if (!clicked) {
+        await hotPage.screenshot({ path: 'debug-collect-btn-notfound.png' }).catch(() => {});
+        throw new Error('未找到该行的"采集"按钮');
+      }
+
+      await sleep(2500);
+
+      // 检测是否弹出了对话框/通知
+      const result = await hotPage.evaluate(() => {
+        const messages = document.querySelectorAll('.jx-message, .jx-notification, [class*="message"], [class*="notification"]');
+        for (const m of messages) {
+          const txt = m.textContent.trim();
+          if (txt) return { hasMessage: true, text: txt.slice(0, 100) };
+        }
+        return { hasMessage: false };
+      }).catch(() => ({ hasMessage: false }));
+
+      console.log('[采集] 已点击采集:', product.title?.slice(0, 30), result.hasMessage ? `提示: ${result.text}` : '');
+      return { success: true, message: result.text || '已点击采集' };
+
+    } catch (error) {
+      console.error('[采集] 热销榜采集失败:', error.message);
+      return { success: false, message: error.message };
+    }
+  },
+
+  /**
+   * 路径1：通过"产品采集"页面粘贴1688链接
+   */
+  async collectFrom1688Link(product1688Url) {
+    let page;
+    try {
+      console.log('[采集] 1688链接采集:', (product1688Url || '').slice(0, 60));
+
+      const ctx = await miaoshouBrowser.getBrowser();
+      if (!ctx) throw new Error('妙手浏览器未启动，请先启动');
+
+      page = await ctx.newPage();
+      await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' });
+      await sleep(2000);
+
+      // 步骤a: 点击顶部导航"产品" — 用 evaluate 精确文本匹配
+      const productClicked = await page.evaluate(() => {
+        const items = document.querySelectorAll('li.nav-item-goods, li[class*="nav-item"][class*="goods"]');
+        if (items.length > 0) { items[0].click(); return true; }
+        // 备选：通过文本找
+        const all = document.querySelectorAll('li, a, div');
+        for (const el of all) {
+          if (el.textContent.trim() === '产品' && el.children.length <= 2) {
+            el.click();
+            return true;
+          }
+        }
+        return false;
+      });
+
+      if (!productClicked) {
+        await page.screenshot({ path: 'debug-collect-nav.png' }).catch(() => {});
+        throw new Error('未找到"产品"导航');
+      }
+      await sleep(1500);
+
+      // 步骤b: 点击"产品采集"
+      const collectClicked = await page.evaluate(() => {
+        const items = document.querySelectorAll('a, span, li');
+        for (const el of items) {
+          if (el.textContent.trim() === '产品采集' && el.children.length <= 2) {
+            el.click();
+            return true;
+          }
+        }
+        return false;
+      });
+
+      if (!collectClicked) {
+        await page.screenshot({ path: 'debug-collect-dropdown.png' }).catch(() => {});
+        throw new Error('未找到"产品采集"菜单项');
+      }
+      await sleep(4000);
+
+      console.log('[采集] 当前URL:', page.url());
+      await page.screenshot({ path: 'debug-collect-page.png' }).catch(() => {});
+
+      // 步骤c: 找输入框并填入URL
+      const linkInput = await page.$(
+        'textarea[placeholder*="链接"], textarea[placeholder*="url"], textarea[placeholder*="商品"], ' +
+        'input[placeholder*="链接"], input[placeholder*="url"], input[placeholder*="商品"]'
+      );
+      if (!linkInput) {
+        // 打印所有input/textarea帮助调试
+        const inputs = await page.$$eval('input, textarea', els =>
+          els.map(el => ({ tag: el.tagName, type: el.type, placeholder: el.placeholder || '' }))
+        );
+        console.log('[采集] 页面所有输入框:', JSON.stringify(inputs));
+        await page.screenshot({ path: 'debug-collect-input.png' }).catch(() => {});
+        throw new Error('未找到链接输入框');
+      }
+
+      await linkInput.click();
+      await linkInput.fill('');
+      await linkInput.fill(product1688Url);
+      await sleep(1000);
+
+      // 步骤d: 点击"采集并自动认领"按钮
+      const submitClicked = await page.evaluate(() => {
+        const btns = document.querySelectorAll('button, span');
+        for (const btn of btns) {
+          const txt = btn.textContent.trim();
+          if ((txt === '采集并自动认领' || txt === '采集' || txt.includes('采集并')) && btn.offsetParent !== null) {
+            const clickable = btn.tagName === 'BUTTON' ? btn : btn.closest('button');
+            if (clickable) { clickable.click(); return true; }
+          }
+        }
+        return false;
+      });
+
+      if (!submitClicked) {
+        await page.screenshot({ path: 'debug-collect-submit.png' }).catch(() => {});
+        throw new Error('未找到"采集并自动认领"按钮');
+      }
+
+      await sleep(4000);
+      await page.screenshot({ path: 'debug-collect-result.png' }).catch(() => {});
+
+      // 检测结果消息
+      const result = await page.evaluate(() => {
+        const messages = document.querySelectorAll('.jx-message, .jx-notification, [class*="message"], [class*="notification"]');
+        for (const m of messages) {
+          const txt = m.textContent.trim();
+          if (txt) return { text: txt.slice(0, 100) };
+        }
+        return { text: '采集请求已发送' };
+      });
+
+      console.log('[采集] 1688链接采集完成:', result.text);
+      await page.close();
+      return { success: true, message: result.text };
+
+    } catch (error) {
+      console.error('[采集] 1688链接采集失败:', error.message);
+      if (page) await page.close().catch(() => {});
+      return { success: false, message: error.message };
+    }
+  }
+};

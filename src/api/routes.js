@@ -137,13 +137,10 @@ router.post('/miaoshou/batch-find-similar', async (req, res) => {
 
     try {
       const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
-      if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
-      miaoshouHotPage = null;
+      // 不关闭hotPage——后续采集动作需要复用
       isFindingSimilar = false;
       res.json({ success: true, results });
     } catch (err) {
-      if (miaoshouHotPage && !miaoshouHotPage.isClosed()) await miaoshouHotPage.close().catch(() => {});
-      miaoshouHotPage = null;
       isFindingSimilar = false;
       throw err;
     }
@@ -156,6 +153,40 @@ router.post('/miaoshou/batch-find-similar', async (req, res) => {
 // 妙手进度
 router.get('/miaoshou/progress', (req, res) => {
   res.json(progressManager.getProgress('miaoshou'));
+});
+
+// 妙手热销榜内一键采集
+const miaoshouCollect = require('../platforms/miaoshou/collect');
+router.post('/miaoshou/collect-hot', async (req, res) => {
+  try {
+    const { rowOnPage, product } = req.body || {};
+    if (rowOnPage == null) return res.json({ success: false, message: '缺少rowOnPage' });
+    if (!miaoshouHotPage || miaoshouHotPage.isClosed()) {
+      return res.json({ success: false, message: '热销榜页面已关闭，请重新抓取' });
+    }
+    const result = await miaoshouCollect.collectFromHotList(miaoshouHotPage, product || {}, rowOnPage);
+    res.json(result);
+  } catch (err) {
+    logger.error('热销榜采集失败', err);
+    res.json({ success: false, message: err.message });
+  }
+});
+
+// 1688链接采集到妙手
+router.post('/collect/from-1688', async (req, res) => {
+  try {
+    const { url } = req.body || {};
+    if (!url) return res.json({ success: false, message: '缺少url' });
+    const status = miaoshouBrowser.getStatus();
+    if (!status.connected) {
+      return res.json({ success: false, message: '请先在"妙手热销"模式启动妙手浏览器' });
+    }
+    const result = await miaoshouCollect.collectFrom1688Link(url);
+    res.json(result);
+  } catch (err) {
+    logger.error('1688链接采集失败', err);
+    res.json({ success: false, message: err.message });
+  }
 });
 
 // 搜索商品（RPA有头浏览器，失败返回错误信息）

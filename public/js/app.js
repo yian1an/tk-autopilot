@@ -437,7 +437,11 @@ async function doMiaoshouFetch() {
       return;
     }
 
-    miaoshouState.allProducts = hotData.items || [];
+    miaoshouState.allProducts = (hotData.items || []).map((p, i) => ({
+      ...p,
+      _origIndex: i,
+      _rowOnPage: i % 20,
+    }));
 
     // Phase 2: batch find similar (auto pipeline, 10分钟超时)
     if (miaoshouState.allProducts.length > 0) {
@@ -566,9 +570,37 @@ function renderMiaoshouProducts() {
   listEl.querySelectorAll('.btn-collect').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
-      showToast('采集功能即将上线');
+      doMiaoshouCollect(btn.dataset.id, btn);
     });
   });
+}
+
+async function doMiaoshouCollect(productId, btn) {
+  const product = miaoshouState.products.find(p => p.id === productId);
+  if (!product) return;
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const origText = btn.textContent;
+  btn.textContent = '采集中...';
+  try {
+    const res = await apiRequest('/miaoshou/collect-hot', {
+      method: 'POST',
+      body: JSON.stringify({ rowOnPage: product._rowOnPage, product: { title: product.title } }),
+    });
+    if (res.success) {
+      btn.textContent = '\u2705 已采集';
+      btn.classList.add('btn-collected');
+      showToast(res.message || '采集成功');
+    } else {
+      btn.disabled = false;
+      btn.textContent = origText;
+      showToast(res.message || '采集失败', 'error');
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = origText;
+    showToast('采集失败: ' + err.message, 'error');
+  }
 }
 
 function renderMiaoshouCard(product, index) {
@@ -645,14 +677,24 @@ function renderMiaoshouCard(product, index) {
   `;
 }
 
-function confirmMatch(productId) {
+async function confirmMatch(productId) {
   const product = miaoshouState.products.find(p => p.id === productId);
   if (product && product.findResult) {
     product.findResult.status = 'auto_match';
+    // 把need_confirm的最佳match设为bestMatch
+    if (!product.findResult.bestMatch) {
+      product.findResult.bestMatch = product.findResult.matches?.find(m => m.matchStatus === 'need_confirm');
+    }
   }
   renderMiaoshouProducts();
-  showToast('\u5DF2\u786E\u8BA4\u5339\u914D');
+  renderMsStatsBar();
+  // 自动触发采集
+  await sleep(300);
+  const btn = document.querySelector(`.btn-collect[data-id="${productId}"]`);
+  if (btn) doMiaoshouCollect(productId, btn);
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function rejectMatch(productId) {
   miaoshouState.products = miaoshouState.products.filter(p => p.id !== productId);
@@ -1334,6 +1376,37 @@ function renderListingContent(container) {
       chip.classList.toggle('selected');
     });
   });
+
+  // Bind 一键采集到妙手按钮
+  container.querySelectorAll('.btn-collect-1688').forEach(btn => {
+    btn.addEventListener('click', () => doCollectFrom1688(btn.dataset.url, btn));
+  });
+}
+
+async function doCollectFrom1688(url, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const origText = btn.textContent;
+  btn.textContent = '采集中...';
+  try {
+    const res = await apiRequest('/collect/from-1688', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    if (res.success) {
+      btn.textContent = '\u2705 已采集到妙手';
+      btn.classList.add('btn-collected');
+      showToast(res.message || '采集成功');
+    } else {
+      btn.disabled = false;
+      btn.textContent = origText;
+      showToast(res.message || '采集失败', 'error');
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = origText;
+    showToast('采集失败: ' + err.message, 'error');
+  }
 }
 
 function renderListingCard(item) {
@@ -1371,6 +1444,11 @@ function renderListingCard(item) {
           `;
         }).join('')}
       </div>
+      ${item.source_url ? `
+        <div class="listing-card-actions">
+          <button class="btn btn-collect btn-collect-1688" data-url="${item.source_url}">\u{1F680} 一键采集到妙手</button>
+        </div>
+      ` : ''}
     </div>
   `;
 }

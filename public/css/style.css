@@ -2160,6 +2160,14 @@ body::before {
 .btn-collect:active {
   transform: translateY(0);
 }
+.btn-collect.btn-collected,
+.btn-collect:disabled {
+  background: var(--bg-card);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
 
 /* ===== Image Preview Lightbox ===== */
 .image-preview-overlay {
