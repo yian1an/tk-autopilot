@@ -33,6 +33,25 @@ module.exports = {
         '--js-flags=--max-old-space-size=1024',  // 限制JS堆内存1GB
       ]
     });
+    // 用户手动关闭整个浏览器窗口时，清空引用
+    browserContext.on('close', () => {
+      console.log('[妙手浏览器] 浏览器已关闭');
+      browserContext = null;
+    });
+    // 任何 page 关闭后检查：如果没有可见页面了，主动关闭 context
+    const checkAllClosed = async () => {
+      if (!browserContext) return;
+      try {
+        const alive = browserContext.pages().filter(p => !p.isClosed());
+        if (alive.length === 0) {
+          console.log('[妙手浏览器] 所有页面已关闭，自动收尾');
+          const ctx = browserContext;
+          browserContext = null;
+          await ctx.close().catch(() => {});
+        }
+      } catch { browserContext = null; }
+    };
+    browserContext.on('page', p => p.on('close', checkAllClosed));
 
     const page = await browserContext.newPage();
     await page.goto('https://erp.91miaoshou.com/', { timeout: 60000, waitUntil: 'domcontentloaded' }).catch(() => {});
@@ -63,7 +82,14 @@ module.exports = {
   getStatus() {
     if (!browserContext) return { connected: false };
     try {
-      browserContext.pages(); // 如果浏览器崩了这里会抛异常
+      const pages = browserContext.pages().filter(p => !p.isClosed());
+      // 没有任何可见页面 = 用户已手动关闭所有窗口
+      if (pages.length === 0) {
+        const ctx = browserContext;
+        browserContext = null;
+        ctx.close().catch(() => {});
+        return { connected: false };
+      }
       return { connected: true };
     } catch {
       browserContext = null;

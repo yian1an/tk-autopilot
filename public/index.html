@@ -21,10 +21,20 @@
         <span class="header-title">Autopilot</span>
       </div>
       <span id="page-title">智能选品</span>
-      <button class="browser-btn" id="browser-btn" onclick="toggleBrowser()">
-        <span class="browser-dot" id="browser-dot"></span>
-        <span id="browser-label">启动1688</span>
-      </button>
+      <div class="header-actions">
+        <button class="browser-btn" id="btn-vision" onclick="toggleVision()" title="视觉AI开关">
+          <span class="browser-dot connected" id="vision-dot"></span>
+          <span id="vision-label">视觉AI</span>
+        </button>
+        <button class="browser-btn" id="btn-1688" onclick="toggle1688()" title="1688浏览器">
+          <span class="browser-dot" id="dot-1688"></span>
+          <span>1688</span>
+        </button>
+        <button class="browser-btn" id="btn-miaoshou" onclick="toggleMiaoshou()" title="妙手浏览器">
+          <span class="browser-dot" id="dot-miaoshou"></span>
+          <span>妙手</span>
+        </button>
+      </div>
     </header>
 
     <!-- Main Content -->

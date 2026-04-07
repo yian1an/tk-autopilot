@@ -1599,6 +1599,11 @@ body::before {
 }
 
 /* --- Browser Button (Header) --- */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .browser-btn {
   display: flex;
   align-items: center;
@@ -1606,7 +1611,7 @@ body::before {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 6px 12px;
+  padding: 6px 10px;
   color: var(--text-secondary);
   font-size: 12px;
   font-family: var(--font-sans);

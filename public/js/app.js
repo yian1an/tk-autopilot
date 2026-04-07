@@ -38,6 +38,10 @@ const TABS = {
 // ===== Browser status =====
 let browserConnected = false;
 let miaoshouConnected = false;
+let visionEnabled = (() => {
+  try { const v = localStorage.getItem('visionEnabled'); return v == null ? true : v === '1'; }
+  catch { return true; }
+})();
 
 async function checkBrowserStatus() {
   try {
@@ -55,43 +59,63 @@ async function checkBrowserStatus() {
 }
 
 function updateBrowserUI() {
-  const dot = document.getElementById('browser-dot');
-  const label = document.getElementById('browser-label');
-  if (!dot || !label) return;
-  if (miaoshouConnected) {
-    dot.className = 'browser-dot connected';
-    label.textContent = '\u5999\u624B\u5DF2\u8FDE\u63A5';
-  } else if (browserConnected) {
-    dot.className = 'browser-dot connected';
-    label.textContent = '1688\u5DF2\u8FDE\u63A5';
-  } else {
-    dot.className = 'browser-dot';
-    label.textContent = '\u542F\u52A8\u6D4F\u89C8\u5668';
-  }
+  const d1 = document.getElementById('dot-1688');
+  if (d1) d1.className = 'browser-dot' + (browserConnected ? ' connected' : '');
+  const dm = document.getElementById('dot-miaoshou');
+  if (dm) dm.className = 'browser-dot' + (miaoshouConnected ? ' connected' : '');
+  const dv = document.getElementById('vision-dot');
+  if (dv) dv.className = 'browser-dot' + (visionEnabled ? ' connected' : '');
+  const vl = document.getElementById('vision-label');
+  if (vl) vl.textContent = '\u89C6\u89C9AI' + (visionEnabled ? '' : '\u5173');
 }
 
-async function toggleBrowser() {
-  const btn = document.getElementById('browser-btn');
+async function toggle1688() {
+  const btn = document.getElementById('btn-1688');
   if (btn) btn.disabled = true;
   try {
-    if (discoverMode === 'miaoshou') {
-      if (miaoshouConnected) { if (btn) btn.disabled = false; return; }
-      await apiRequest('/miaoshou/launch', { method: 'POST' });
-      miaoshouConnected = true;
-      browserConnected = false;
-      showToast('\u5999\u624B\u6D4F\u89C8\u5668\u5DF2\u542F\u52A8\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55');
+    if (browserConnected) {
+      showToast('1688\u6D4F\u89C8\u5668\u5DF2\u8FD0\u884C\u4E2D');
     } else {
-      if (browserConnected) { if (btn) btn.disabled = false; return; }
       await apiRequest('/browser/launch', { method: 'POST' });
       browserConnected = true;
-      miaoshouConnected = false;
       showToast('1688\u6D4F\u89C8\u5668\u5DF2\u542F\u52A8');
     }
   } catch {
-    showToast('\u542F\u52A8\u5931\u8D25', 'error');
+    showToast('1688\u542F\u52A8\u5931\u8D25', 'error');
   }
   if (btn) btn.disabled = false;
   updateBrowserUI();
+}
+
+async function toggleMiaoshou() {
+  const btn = document.getElementById('btn-miaoshou');
+  if (btn) btn.disabled = true;
+  try {
+    if (miaoshouConnected) {
+      showToast('\u5999\u624B\u6D4F\u89C8\u5668\u5DF2\u8FD0\u884C\u4E2D');
+    } else {
+      await apiRequest('/miaoshou/launch', { method: 'POST' });
+      miaoshouConnected = true;
+      showToast('\u5999\u624B\u6D4F\u89C8\u5668\u5DF2\u542F\u52A8\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55');
+    }
+  } catch {
+    showToast('\u5999\u624B\u542F\u52A8\u5931\u8D25', 'error');
+  }
+  if (btn) btn.disabled = false;
+  updateBrowserUI();
+}
+
+function toggleVision() {
+  visionEnabled = !visionEnabled;
+  try { localStorage.setItem('visionEnabled', visionEnabled ? '1' : '0'); } catch {}
+  showToast('\u89C6\u89C9AI\u5DF2' + (visionEnabled ? '\u5F00\u542F' : '\u5173\u95ED'));
+  updateBrowserUI();
+}
+
+// 兼容旧调用
+async function toggleBrowser() {
+  if (discoverMode === 'miaoshou') return toggleMiaoshou();
+  return toggle1688();
 }
 
 // ===== Init =====
@@ -967,8 +991,10 @@ async function doSearch() {
     const rbDone = document.getElementById('btn-refresh');
     if (rbDone) { rbDone.disabled = false; rbDone.textContent = '\u{1F504}'; }
 
-    // 视觉AI评分暂时禁用（避免拖慢和400错误干扰）
-    // if (discoverState.products.length > 0) triggerVisionScoring(null);
+    // 视觉AI评分（受顶部开关控制）
+    if (visionEnabled && discoverState.products.length > 0) {
+      triggerVisionScoring(null);
+    }
     return;
   } catch (err) {
     clearInterval(pollTimer);

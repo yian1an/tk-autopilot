@@ -30,6 +30,23 @@ module.exports = {
       viewport: { width: 1280, height: 800 },
       args: ['--no-first-run', '--no-default-browser-check']
     });
+    browserContext.on('close', () => {
+      console.log('[浏览器] 1688浏览器已关闭');
+      browserContext = null;
+    });
+    const checkAllClosed = async () => {
+      if (!browserContext) return;
+      try {
+        const alive = browserContext.pages().filter(p => !p.isClosed());
+        if (alive.length === 0) {
+          console.log('[浏览器] 1688所有页面已关闭，自动收尾');
+          const ctx = browserContext;
+          browserContext = null;
+          await ctx.close().catch(() => {});
+        }
+      } catch { browserContext = null; }
+    };
+    browserContext.on('page', p => p.on('close', checkAllClosed));
 
     const page = await browserContext.newPage();
     await page.goto('https://www.1688.com', { timeout: 30000 }).catch(() => {});
@@ -52,7 +69,20 @@ module.exports = {
 
   // 检查浏览器是否在运行
   getStatus() {
-    return { connected: !!browserContext };
+    if (!browserContext) return { connected: false };
+    try {
+      const pages = browserContext.pages().filter(p => !p.isClosed());
+      if (pages.length === 0) {
+        const ctx = browserContext;
+        browserContext = null;
+        ctx.close().catch(() => {});
+        return { connected: false };
+      }
+      return { connected: true };
+    } catch {
+      browserContext = null;
+      return { connected: false };
+    }
   },
 
   // 关闭浏览器
