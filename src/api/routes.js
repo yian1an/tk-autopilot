@@ -331,6 +331,7 @@ router.post('/collect/from-1688', async (req, res) => {
 
 // 搜索商品（RPA有头浏览器，失败返回错误信息）
 router.get('/products/search', async (req, res) => {
+  req.setTimeout(900000); // 15分钟（最多30页）
   try {
     const { keyword, page = 1, source } = req.query;
     const searchKw = keyword || '饰品';
@@ -342,15 +343,56 @@ router.get('/products/search', async (req, res) => {
     } else if (source === 'mock') {
       result = alibaba.mockFallback(searchKw);
     } else {
-      // RPA搜索(90秒超时)
+      // 智能缓存策略：第一次搜索抓全量，刷新时切片
       browserManager.setProgress(1, 'running', '正在启动搜索引擎...');
-      const rpaPromise = rpa1688.searchProducts(searchKw, { page: Number(page) });
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('RPA超时(90s)')), 90000)
-      );
-      result = await Promise.race([rpaPromise, timeoutPromise]);
-      if (!result.items || result.items.length === 0) throw new Error('RPA返回空结果');
-      result._source = 'rpa';
+      if (!global.__searchPool) global.__searchPool = {};
+      const poolKey = `pool:${searchKw}`;
+      const PAGE_SIZE = 50;
+      const pageNum = Number(page);
+      let pool = global.__searchPool[poolKey];
+
+      // page=1 强制重新抓全量；其他情况优先用缓存
+      if (pageNum === 1 || !pool) {
+        console.log('[搜索] 全量抓取关键词:', searchKw);
+        const r = await Promise.race([
+          rpa1688.searchProducts(searchKw, { page: 1, maxPages: 15, noCache: true }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('RPA超时(900s)')), 900000))
+        ]);
+        pool = { items: r.items || [], offset: 0 };
+        global.__searchPool[poolKey] = pool;
+        console.log('[搜索] 全量抓取完成，共', pool.items.length, '条已缓存');
+      } else {
+        // 刷新：从缓存的池子里继续切下一批
+        console.log('[搜索] 从缓存切片，pool总数:', pool.items.length, 'offset:', pool.offset);
+      }
+
+      // 从pool切片PAGE_SIZE个商品（已经过价格/已审核过滤）
+      const batch = [];
+      const batchPriceFiltered = []; // 调试用
+      const earlyRules = loadRules(1);
+      const earlyProcessed = getAllProcessedProducts();
+      const earlyDismissed = getDismissedProductIds();
+
+      while (batch.length < PAGE_SIZE && pool.offset < pool.items.length) {
+        const it = pool.items[pool.offset++];
+        // 应用过滤
+        if (earlyRules.minPrice != null && it.price < earlyRules.minPrice) continue;
+        if (earlyRules.maxPrice != null && it.price > earlyRules.maxPrice) continue;
+        if (earlyRules.minSales != null && earlyRules.minSales > 0 && (it.sales || 0) < earlyRules.minSales) continue;
+        if (earlyProcessed.ids.has(it.id) || earlyProcessed.titles.has(it.title)) continue;
+        if (earlyDismissed.has(it.id)) continue;
+        batch.push(it);
+      }
+
+      console.log('[搜索] 本次返回', batch.length, '条 (offset:', pool.offset, '/', pool.items.length, ')');
+
+      if (batch.length === 0) {
+        // 缓存耗尽，重置pool让下次重新抓
+        delete global.__searchPool[poolKey];
+        throw new Error('已浏览全部商品，请重新搜索');
+      }
+
+      result = { total: batch.length, items: batch, _source: 'rpa' };
     }
 
     // Step 5: AI评分

@@ -6,7 +6,7 @@ const API_BASE = '/api';
 
 let activeTab = 'discover';
 let discoverMode = '1688'; // '1688' or 'miaoshou'
-let discoverState = { products: [], loading: false, keyword: '', category: '', stats: {} };
+let discoverState = { products: [], loading: false, keyword: '', category: '', stats: {}, page: 1 };
 let miaoshouState = {
   products: [], loading: false,
   country: '马来西亚', category: '时尚配件', rankType: '热销榜', timeRange: '天榜', maxItems: 20,
@@ -195,8 +195,9 @@ function renderDiscover(container) {
     ${modeSwitch}
     <div class="search-bar">
       <input class="search-input" id="search-keyword" type="text"
-             placeholder="\u641C\u7D221688\u5546\u54C1\u5173\u952E\u8BCD..." value="${discoverState.keyword}">
-      <button class="btn btn-primary" id="btn-search">\u91C7\u96C6</button>
+             placeholder="搜索1688商品关键词..." value="${discoverState.keyword}">
+      <button class="btn btn-primary" id="btn-search">采集</button>
+      <button class="btn btn-ghost" id="btn-refresh" title="换一批">\u{1F504}</button>
     </div>
     <div class="category-tags" id="category-tags">
       <div class="tag ${discoverState.category === '' ? 'active' : ''}" data-cat="">\u5168\u90E8</div>
@@ -210,7 +211,15 @@ function renderDiscover(container) {
   bindModeSwitch(container);
 
   // Events
-  document.getElementById('btn-search').addEventListener('click', doSearch);
+  document.getElementById('btn-search').addEventListener('click', () => {
+    discoverState.page = 1; // 新搜索从第1页开始
+    doSearch();
+  });
+  document.getElementById('btn-refresh').addEventListener('click', () => {
+    console.log('[前端] 刷新按钮点击, 当前page:', discoverState.page, 'loading:', discoverState.loading);
+    discoverState.page = (discoverState.page || 1) + 1;
+    doSearch();
+  });
   let isComposing = false;
   const searchInput = document.getElementById('search-keyword');
   searchInput.addEventListener('compositionstart', () => { isComposing = true; });
@@ -221,6 +230,7 @@ function renderDiscover(container) {
   document.querySelectorAll('#category-tags .tag').forEach(tag => {
     tag.addEventListener('click', () => {
       discoverState.category = tag.dataset.cat;
+      discoverState.page = 1; // 换品类重置页码
       document.querySelectorAll('#category-tags .tag').forEach(t => t.classList.toggle('active', t.dataset.cat === discoverState.category));
       doSearch();
     });
@@ -877,12 +887,22 @@ async function doSearch() {
   if (discoverState.loading) return;
   discoverState.loading = true;
 
+  // 清空旧数据
+  discoverState.products = [];
+
   const listEl = document.getElementById('product-list');
   const statusEl = document.getElementById('load-status');
-  if (statusEl) statusEl.innerHTML = '';
+  if (statusEl) statusEl.innerHTML = `<div class="load-status">正在搜索第 ${discoverState.page || 1} 批...</div>`;
 
   // Show progress panel
-  if (listEl) renderProgressPanel(listEl);
+  if (listEl) {
+    listEl.innerHTML = '';
+    renderProgressPanel(listEl);
+  }
+
+  // 禁用刷新按钮
+  const refreshBtn = document.getElementById('btn-refresh');
+  if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = '\u23F3'; }
 
   // Start polling progress
   let pollTimer = setInterval(async () => {
@@ -905,6 +925,7 @@ async function doSearch() {
         searchKeyword = searchKeyword ? `${searchKeyword} ${catKw}` : catKw;
       }
       if (searchKeyword) params.set('keyword', searchKeyword);
+      params.set('page', String(discoverState.page || 1));
       data = await apiRequest(`/products/search?${params}`);
     }
     clearInterval(pollTimer);
@@ -930,24 +951,32 @@ async function doSearch() {
         if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>${data.message || '搜索失败'}</p></div>`;
       }
       discoverState.loading = false;
+      const rb = document.getElementById('btn-refresh');
+      if (rb) { rb.disabled = false; rb.textContent = '\u{1F504}'; }
       return;
     }
 
+    clearInterval(pollTimer);
     discoverState.products = data.items || [];
     discoverState.stats = data.stats || {};
     discoverState.source = data.source || '';
     renderProducts();
 
-    // 异步触发视觉AI评分（不阻塞搜索结果展示）
-    if (discoverState.products.length > 0) {
-      triggerVisionScoring(pollTimer);
-    }
-    return; // pollTimer由triggerVisionScoring管理
+    // 立即解锁，允许用户点刷新（视觉评分异步独立运行）
+    discoverState.loading = false;
+    const rbDone = document.getElementById('btn-refresh');
+    if (rbDone) { rbDone.disabled = false; rbDone.textContent = '\u{1F504}'; }
+
+    // 视觉AI评分暂时禁用（避免拖慢和400错误干扰）
+    // if (discoverState.products.length > 0) triggerVisionScoring(null);
+    return;
   } catch (err) {
     clearInterval(pollTimer);
     if (listEl) listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>搜索失败，请稍后重试</p></div>';
   }
   discoverState.loading = false;
+  const rb2 = document.getElementById('btn-refresh');
+  if (rb2) { rb2.disabled = false; rb2.textContent = '\u{1F504}'; }
 }
 
 async function triggerVisionScoring(pollTimer) {
@@ -955,19 +984,13 @@ async function triggerVisionScoring(pollTimer) {
     .filter(p => p.imageUrl && p.imageUrl.startsWith('http'))
     .map(p => ({ id: p.id, imageUrl: p.imageUrl, title: p.title, category: p.category }));
 
-  if (items.length === 0) {
-    clearInterval(pollTimer);
-    discoverState.loading = false;
-    return;
-  }
+  if (items.length === 0) return;
 
   try {
     const data = await apiRequest('/vision-score-batch', {
       method: 'POST',
       body: JSON.stringify({ items }),
     });
-    clearInterval(pollTimer);
-
     if (data.success && data.results) {
       data.results.forEach(r => {
         const product = discoverState.products.find(p => p.id === r.id);
@@ -976,17 +999,15 @@ async function triggerVisionScoring(pollTimer) {
           product.visionDetail = r.score.scores;
           product.visionSummary = r.score.summary;
           product.visionRecommendation = r.score.recommendation;
-          // 综合评分：视觉60% + 规则40%
           product.combinedScore = Math.round(r.score.totalScore * 0.6 + (product.filterScore || 0) * 0.4);
         }
       });
       renderProducts();
     }
   } catch (err) {
-    clearInterval(pollTimer);
     console.error('视觉评分失败:', err);
   }
-  discoverState.loading = false;
+  // loading状态由doSearch管理，这里不再修改
 }
 
 function renderProducts() {

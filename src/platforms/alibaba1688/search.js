@@ -16,12 +16,14 @@ const cache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 
 async function searchProducts(keyword, options = {}) {
-  const { page: pageNum = 1 } = options;
-  const cacheKey = `search:${keyword}:${pageNum}`;
-  const cached = cache.get(cacheKey);
-  if (cached && Date.now() - cached.time < CACHE_TTL) {
-    console.log('[RPA] 缓存命中:', keyword);
-    return cached.data;
+  const { page: pageNum = 1, noCache = false, maxPages = 1 } = options;
+  const cacheKey = `search:${keyword}:${pageNum}:${maxPages}`;
+  if (maxPages === 1 && !noCache) {
+    const cached = cache.get(cacheKey);
+    if (cached && Date.now() - cached.time < CACHE_TTL) {
+      console.log('[RPA] 缓存命中:', keyword);
+      return cached.data;
+    }
   }
 
   const searchUrl = `https://s.1688.com/selloffer/offer_search.htm?charset=utf8&keywords=${encodeURIComponent(keyword)}&beginPage=${pageNum}`;
@@ -58,33 +60,59 @@ async function searchProducts(keyword, options = {}) {
       throw err;
     }
 
-    // Step 3: 滚动加载
+    // Step 3: 多页抓取（滚动 + 点击下一页按钮）
     browserManager.setProgress(3, 'running', '正在加载搜索结果...');
-    for (let i = 0; i < 5; i++) {
-      await page.evaluate(() => window.scrollBy(0, 700));
-      await sleep(500 + Math.random() * 500);
+
+    const allItems = [];
+    const seenIds = new Set();
+
+    // 如果指定了起始页（pageNum > 1），先跳转到那一页
+    if (pageNum > 1) {
+      console.log('[RPA] 跳转到起始页:', pageNum);
+      const jumped = await jumpToPage(page, pageNum);
+      console.log('[RPA] 跳转结果:', jumped);
+      await sleep(2500);
     }
-    await sleep(1500);
+
+    for (let physPage = 0; physPage < maxPages; physPage++) {
+      // 滚动加载当前页所有商品
+      let prevCount = 0;
+      let stableCount = 0;
+      for (let i = 0; i < 20; i++) {
+        await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+        await sleep(700 + Math.random() * 300);
+        const cardCount = await page.evaluate(() => document.querySelectorAll('[data-renderkey][class*="search-offer"]').length).catch(() => 0);
+        if (cardCount > prevCount) { prevCount = cardCount; stableCount = 0; }
+        else { stableCount++; if (stableCount >= 3) break; }
+      }
+      console.log(`[RPA] 第${physPage + 1}页滚动后商品数:`, prevCount);
+
+      browserManager.setProgress(2, 'running', `抓取第${physPage + 1}页 (累计${allItems.length})`);
+
+      // 提取本页商品
+      const pageItems = await extractProducts(page);
+      let newCount = 0;
+      for (const it of pageItems) {
+        if (!seenIds.has(it.id)) { seenIds.add(it.id); allItems.push(it); newCount++; }
+      }
+      console.log(`[RPA] 第${physPage + 1}页抓到 ${pageItems.length}, 新增 ${newCount}, 累计 ${allItems.length}`);
+
+      // 如果不是最后一页，尝试点击"下一页"
+      if (physPage < maxPages - 1) {
+        const navOk = await goToNextPage(page);
+        if (!navOk) {
+          console.log('[RPA] 找不到下一页按钮，停止');
+          break;
+        }
+        await sleep(2500);
+      }
+    }
 
     // Step 4: 提取数据
     browserManager.setProgress(4, 'running', '正在分析商品数据...');
 
-    // 调试：打印页面状态
-    const pageUrl = page.url();
-    const pageTitle = await page.title().catch(() => '(error)');
-    console.log('[RPA] 提取前 URL:', pageUrl.slice(0, 80));
-    console.log('[RPA] 提取前 Title:', pageTitle);
-
-    const domInfo = await page.evaluate(() => ({
-      wrappers: document.querySelectorAll('.search-offer-wrapper').length,
-      renderkeys: document.querySelectorAll('[data-renderkey]').length,
-      imgs: document.querySelectorAll('img').length,
-      divs: document.querySelectorAll('div').length,
-    })).catch(() => ({ wrappers: -1 }));
-    console.log('[RPA] DOM:', JSON.stringify(domInfo));
-
-    const items = await extractProducts(page);
-    console.log(`[RPA] 抓取到 ${items.length} 条结果`);
+    const items = allItems;
+    console.log(`[RPA] 多页抓取完成，共 ${items.length} 条结果`);
     // 调试：打印第一个card的完整信息
     const debugInfo = await page.evaluate(() => window.__debugCardInfo || null).catch(() => null);
     if (debugInfo) {
@@ -108,7 +136,7 @@ async function searchProducts(keyword, options = {}) {
     await page.close();
 
     const result = { total: items.length, items };
-    if (items.length > 0) cache.set(cacheKey, { time: Date.now(), data: result });
+    if (items.length > 0 && maxPages === 1) cache.set(cacheKey, { time: Date.now(), data: result });
     return result;
   } catch (err) {
     console.error('[RPA ERROR]', err.message);
@@ -162,6 +190,98 @@ async function getRecommendations() {
 // ===== 辅助函数 =====
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/**
+ * 跳转到指定页（用底部"到页 X 确定"输入框）
+ */
+async function jumpToPage(page, targetPage) {
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await sleep(1500);
+
+  return await page.evaluate((target) => {
+    // 找页码输入框（type=text/number 在分页区域内）
+    const paginationContainer = document.querySelector('.space-common-pagination, .pagination-container, [class*="paging"]');
+    if (!paginationContainer) return { success: false, reason: 'no pagination' };
+    const input = paginationContainer.querySelector('input[type="text"], input[type="number"], input.fui-paging-jumper');
+    if (!input) return { success: false, reason: 'no jumper input' };
+
+    // 触发Vue事件
+    input.focus();
+    input.value = String(target);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // 找"确定"按钮
+    const buttons = paginationContainer.querySelectorAll('button, a, span');
+    for (const btn of buttons) {
+      if (btn.textContent.trim() === '确定' && btn.offsetParent !== null) {
+        btn.click();
+        return { success: true, target };
+      }
+    }
+
+    // 备选：按Enter
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+    return { success: true, target, method: 'enter' };
+  }, targetPage);
+}
+
+/**
+ * 点击1688搜索结果页底部的"下一页"按钮
+ * 1688分页可能用：a.fui-next, .fui-paging-next, button:has-text("下一页"), .next-page 等
+ */
+async function goToNextPage(page) {
+  // 先滚到底部确保分页元素可见
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await sleep(1500);
+
+  const result = await page.evaluate(() => {
+    // 调试：收集所有可能的分页相关元素
+    const debugItems = [];
+    // 找页面底部1500px以内的所有 a/button/span/div
+    const docHeight = document.body.scrollHeight;
+    const all = document.querySelectorAll('a, button, span, div, li');
+    for (const el of all) {
+      const rect = el.getBoundingClientRect();
+      const absTop = rect.top + window.scrollY;
+      // 只看底部最后1500px范围内的可见元素
+      if (absTop < docHeight - 1500) continue;
+      if (el.offsetParent === null) continue;
+      const txt = el.textContent.trim();
+      if (!txt || txt.length > 30) continue;
+      // 收集页码、下一页、>等
+      if (/^\d+$/.test(txt) || txt.includes('下一页') || txt.includes('上一页') || txt === '>' || txt === '<' || txt.includes('Next') || txt.includes('Prev') || txt.includes('页')) {
+        debugItems.push({
+          tag: el.tagName,
+          cls: el.className.toString().slice(0, 80),
+          text: txt.slice(0, 30),
+        });
+      }
+    }
+    window.__paginationDebug = debugItems.slice(0, 30);
+
+    // 1688用的是 .fui-page-item，找当前页+1的页码点击
+    const currentEl = document.querySelector('.fui-current.fui-page-item');
+    if (currentEl) {
+      const currentPage = parseInt(currentEl.textContent.trim()) || 1;
+      const nextPage = currentPage + 1;
+      const allPageItems = document.querySelectorAll('.fui-page-item');
+      for (const item of allPageItems) {
+        const pageNum = parseInt(item.textContent.trim());
+        if (pageNum === nextPage && !item.classList.contains('fui-current')) {
+          item.scrollIntoView({ block: 'center' });
+          item.click();
+          return { success: true, type: 'page-item', text: String(nextPage) };
+        }
+      }
+      return { success: false, reason: `没找到第${nextPage}页`, currentPage };
+    }
+    return { success: false, reason: 'no .fui-current found', debug: debugItems.slice(0, 10) };
+  });
+
+  console.log('[RPA] 点击下一页:', JSON.stringify(result).slice(0, 500));
+  return result.success;
+}
 
 async function isBlocked(page) {
   try {

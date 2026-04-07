@@ -143,15 +143,34 @@ module.exports = {
       const ctx = await miaoshouBrowser.getBrowser();
       if (!ctx) throw new Error('妙手浏览器未启动，请先启动');
 
-      page = await ctx.newPage();
-      await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' });
-      await sleep(3000);
+      // 优先复用已有的91miaoshou tab，没有再新开
+      let isReusedTab = false;
+      const existingPages = ctx.pages();
+      const existingMs = existingPages.find(p => p.url().includes('91miaoshou'));
+      if (existingMs) {
+        page = existingMs;
+        isReusedTab = true;
+        console.log('[采集] 复用已有妙手tab, 当前URL:', page.url());
+        await page.bringToFront().catch(() => {});
+        // 已经在妙手内部页面就不再goto，避免导航闪退
+        const curUrl = page.url();
+        if (!curUrl.includes('91miaoshou.com') || curUrl.includes('login')) {
+          await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' }).catch(() => {});
+        }
+        await sleep(2000);
+      } else {
+        page = await ctx.newPage();
+        console.log('[采集] 新开妙手tab');
+        await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 30000, waitUntil: 'domcontentloaded' });
+        await sleep(3000);
+      }
 
       // 检测是否在登录页
       let curUrl = page.url();
       const hasLoginField = await page.$('input[type="password"]').catch(() => null);
       if (curUrl.includes('login') || hasLoginField) {
-        await page.close().catch(() => {});
+        // 不关闭page！用户可能正在输密码
+        if (!isReusedTab) await page.close().catch(() => {});
         const err = new Error('妙手浏览器已启动，请先在浏览器中登录妙手，登录后再点击采集');
         err.needLogin = true;
         throw err;
@@ -165,7 +184,8 @@ module.exports = {
       curUrl = page.url();
       const stillHasLogin = await page.$('input[type="password"]').catch(() => null);
       if (curUrl.includes('login') || stillHasLogin) {
-        await page.close().catch(() => {});
+        // 不关闭reused tab！
+        if (!isReusedTab) await page.close().catch(() => {});
         const err = new Error('妙手浏览器已启动，请先在浏览器中登录妙手，登录后再点击采集');
         err.needLogin = true;
         throw err;
@@ -429,12 +449,14 @@ module.exports = {
 
       console.log('[采集] 1688链接采集完成:', result.success ? '成功' : '失败', '-', result.text, 'source:', result.source);
       await sleep(1500);
-      await page.close();
+      // 复用的tab不关闭，避免下次还要重新打开
+      if (!isReusedTab) await page.close().catch(() => {});
       return { success: result.success, message: result.text };
 
     } catch (error) {
       console.error('[采集] 1688链接采集失败:', error.message);
-      if (page) await page.close().catch(() => {});
+      // 只有新开的tab才关闭
+      if (page && !isReusedTab) await page.close().catch(() => {});
       return { success: false, message: error.message };
     }
   }
