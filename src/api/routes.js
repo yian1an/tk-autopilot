@@ -302,7 +302,11 @@ router.get('/debug/path1', async (req, res) => {
 router.post('/collect/from-1688', async (req, res) => {
   try {
     const { url } = req.body || {};
+    console.log('[1688采集API] 收到URL:', url);
     if (!url) return res.json({ success: false, message: '缺少url' });
+    if (!url.includes('1688.com')) {
+      return res.json({ success: false, message: 'URL不是有效的1688链接: ' + url });
+    }
 
     // 自动启动妙手浏览器（如未启动）
     const status = miaoshouBrowser.getStatus();
@@ -660,6 +664,34 @@ router.get('/stats/review', (req, res) => {
 });
 
 // 上品列表（approved + listing 状态的商品，含定价）
+// 删除单个上品商品
+router.post('/listing/delete', (req, res) => {
+  try {
+    const { id } = req.body || {};
+    if (!id) return res.json({ success: false, message: '缺少id' });
+    const db = getDb();
+    db.run('DELETE FROM products WHERE id = ?', [Number(id)]);
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('删除商品失败', err);
+    res.json({ success: false, message: err.message });
+  }
+});
+
+// 清空所有上品商品（approved/listing/listed状态）
+router.post('/listing/clear', (req, res) => {
+  try {
+    const db = getDb();
+    db.run("DELETE FROM products WHERE status IN ('approved','listing','listed')");
+    saveToFile();
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('清空上品失败', err);
+    res.json({ success: false, message: err.message });
+  }
+});
+
 router.get('/listing/list', (req, res) => {
   try {
     const db = getDb();

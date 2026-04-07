@@ -1429,12 +1429,13 @@ function renderListingContent(container) {
   // Header stats
   html += `
     <div class="listing-header">
-      <span class="listing-count">\u5171 <strong>${total}</strong> \u4E2A\u5546\u54C1</span>
+      <span class="listing-count">共 <strong>${total}</strong> 个商品</span>
       <span class="listing-count">
-        \u5F85\u4E0A\u54C1 <strong>${approvedCount}</strong>
-        \u00A0\u00B7\u00A0\u4E0A\u54C1\u4E2D <strong>${listingCount}</strong>
-        \u00A0\u00B7\u00A0\u5DF2\u4E0A\u67B6 <strong>${listedCount}</strong>
+        待上品 <strong>${approvedCount}</strong>
+        \u00A0\u00B7\u00A0上品中 <strong>${listingCount}</strong>
+        \u00A0\u00B7\u00A0已上架 <strong>${listedCount}</strong>
       </span>
+      <button class="btn btn-sm btn-ghost" id="btn-listing-clear" style="margin-left:auto;color:var(--accent-red)">\u{1F5D1} 清空全部</button>
     </div>
   `;
 
@@ -1483,6 +1484,46 @@ function renderListingContent(container) {
   container.querySelectorAll('.btn-collect-1688').forEach(btn => {
     btn.addEventListener('click', () => doCollectFrom1688(btn.dataset.url, btn));
   });
+
+  // Bind 删除按钮
+  container.querySelectorAll('.btn-listing-delete').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('确定删除这个商品？')) return;
+      try {
+        const res = await apiRequest('/listing/delete', {
+          method: 'POST',
+          body: JSON.stringify({ id: btn.dataset.id }),
+        });
+        if (res.success) {
+          showToast('已删除');
+          renderListing(document.getElementById('main-content'));
+        } else {
+          showToast(res.message || '删除失败', 'error');
+        }
+      } catch (err) {
+        showToast('删除失败', 'error');
+      }
+    });
+  });
+
+  // Bind 清空所有按钮
+  const clearBtn = document.getElementById('btn-listing-clear');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', async () => {
+      if (!confirm('确定清空所有上品商品？此操作不可恢复！')) return;
+      try {
+        const res = await apiRequest('/listing/clear', { method: 'POST' });
+        if (res.success) {
+          showToast('已清空');
+          renderListing(document.getElementById('main-content'));
+        } else {
+          showToast(res.message || '清空失败', 'error');
+        }
+      } catch (err) {
+        showToast('清空失败', 'error');
+      }
+    });
+  }
 }
 
 async function doCollectFrom1688(url, btn) {
@@ -1546,11 +1587,10 @@ function renderListingCard(item) {
           `;
         }).join('')}
       </div>
-      ${item.source_url ? `
-        <div class="listing-card-actions">
-          <button class="btn btn-collect btn-collect-1688" data-url="${item.source_url}">\u{1F680} 一键采集到妙手</button>
-        </div>
-      ` : ''}
+      <div class="listing-card-actions">
+        ${item.source_url ? `<button class="btn btn-collect btn-collect-1688" data-url="${item.source_url}">\u{1F680} 一键采集到妙手</button>` : ''}
+        <button class="btn btn-listing-delete" data-id="${item.id}" title="删除">\u{1F5D1} 删除</button>
+      </div>
     </div>
   `;
 }

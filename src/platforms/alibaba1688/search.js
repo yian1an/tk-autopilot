@@ -85,6 +85,19 @@ async function searchProducts(keyword, options = {}) {
 
     const items = await extractProducts(page);
     console.log(`[RPA] 抓取到 ${items.length} 条结果`);
+    // 调试：打印第一个card的完整信息
+    const debugInfo = await page.evaluate(() => window.__debugCardInfo || null).catch(() => null);
+    if (debugInfo) {
+      console.log('[RPA-DEBUG] card结构:');
+      console.log('  tag:', debugInfo.tag, 'cls:', debugInfo.cls);
+      console.log('  ownHref:', debugInfo.ownHref);
+      console.log('  data属性:', JSON.stringify(debugInfo.dataAttrs));
+      console.log('  内部href:', JSON.stringify(debugInfo.innerHrefs));
+      console.log('  data-href:', JSON.stringify(debugInfo.innerDataHrefs));
+    }
+    if (items.length > 0) {
+      console.log('[RPA] 提取到的sourceUrl样本:', items[0].sourceUrl);
+    }
     items.slice(0, 3).forEach((item, i) => {
       console.log(`[RPA]   ${i + 1}. "${item.title.slice(0, 40)}" | ¥${item.price} | ${item.supplierName.slice(0, 20)}`);
     });
@@ -215,11 +228,54 @@ async function extractProducts(page) {
     let cards = document.querySelectorAll('a.search-offer-wrapper:not(.cardui-adOffer), div.search-offer-wrapper:not(.cardui-adOffer)');
     if (cards.length === 0) cards = document.querySelectorAll('[data-renderkey][class*="search-offer"]');
 
+    // 调试：第一个card的完整信息
+    if (cards.length > 0) {
+      const first = cards[0];
+      const debug = {
+        tag: first.tagName,
+        cls: first.className.slice(0, 100),
+        ownHref: first.tagName === 'A' ? (first.href || '') : '',
+        dataAttrs: {},
+        innerHrefs: [],
+        innerDataHrefs: []
+      };
+      // 收集所有data-* 属性
+      for (const attr of first.attributes) {
+        if (attr.name.startsWith('data-')) debug.dataAttrs[attr.name] = String(attr.value).slice(0, 100);
+      }
+      // 收集所有内部链接
+      first.querySelectorAll('a[href]').forEach(a => debug.innerHrefs.push(a.href.slice(0, 150)));
+      first.querySelectorAll('[data-href]').forEach(a => debug.innerDataHrefs.push(String(a.getAttribute('data-href')).slice(0, 150)));
+      window.__debugCardInfo = debug;
+    }
+
     cards.forEach(card => {
-      const rk = card.getAttribute('data-renderkey') || '';
-      const idm = rk.match(/(\d{10,})/);
-      if (!idm) return;
-      const offerId = idm[1];
+      // 收集卡片所有href + data-href
+      const allHrefs = [];
+      if (card.tagName === 'A' && card.href) allHrefs.push(card.href);
+      if (card.getAttribute('data-href')) allHrefs.push(card.getAttribute('data-href'));
+      card.querySelectorAll('a[href], [data-href]').forEach(a => {
+        if (a.href) allHrefs.push(a.href);
+        const dh = a.getAttribute('data-href');
+        if (dh) allHrefs.push(dh);
+      });
+
+      // 真实offerId的来源（按优先级）：
+      // 1. similar_search.html?offerIds=xxx 中的 offerIds 参数（最可靠）
+      // 2. detail.1688.com/offer/xxx.html 直接链接（如果有）
+      let offerId = '';
+      for (const href of allHrefs) {
+        // similar_search 链接格式：?offerIds=794796332912&...
+        const sm = href.match(/[?&]offerIds=(\d+)/);
+        if (sm) { offerId = sm[1]; break; }
+        // 直接的detail链接
+        const dm = href.match(/detail\.1688\.com\/offer\/(\d+)\.html/);
+        if (dm) { offerId = dm[1]; break; }
+      }
+      // 如果找不到，跳过这个卡片
+      if (!offerId) return;
+
+      const realSourceUrl = 'https://detail.1688.com/offer/' + offerId + '.html';
 
       const titleEl = card.querySelector('.title-text');
       const title = titleEl?.textContent?.trim()?.replace(/\s+/g, ' ') || '';
@@ -278,7 +334,7 @@ async function extractProducts(page) {
         id: offerId, title, imageUrl, price, sales, rating: 4.5, minOrder: 1,
         supplierName, category: descTexts.join(' / '),
         tags: [...new Set(tags)].slice(0, 4),
-        sourceUrl: 'https://detail.1688.com/offer/' + offerId + '.html',
+        sourceUrl: realSourceUrl, // 直接用真实href（已去掉query）
       });
     });
     return results;

@@ -2169,6 +2169,30 @@ body::before {
   transform: none;
 }
 
+/* ===== 上品中心删除按钮 ===== */
+.listing-card-actions {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.listing-card-actions .btn {
+  flex: 1;
+}
+.btn-listing-delete {
+  background: rgba(239,68,68,0.1) !important;
+  color: var(--accent-red) !important;
+  border: 1px solid rgba(239,68,68,0.3) !important;
+  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  flex: 0 0 auto !important;
+}
+.btn-listing-delete:hover {
+  background: rgba(239,68,68,0.2) !important;
+}
+
 /* ===== 批量采集操作栏 ===== */
 .ms-batch-bar {
   display: flex;
