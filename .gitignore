@@ -1,0 +1,13 @@
+node_modules/
+.DS_Store
+*.log
+logs/
+
+# 调试截图
+debug-*.png
+
+# 1688 商品图本地缓存（运行时自动下载）
+public/images/products/
+
+# 浏览器用户数据目录（如果在仓库内）
+.tk-autopilot-*-data/
