@@ -133,86 +133,151 @@ async function setCountryStock99(page) {
   const countryCount = await page.evaluate(() => {
     const tables = document.querySelectorAll('.jx-table');
     for (const t of tables) {
-      if (!(t.textContent || '').includes('售卖')) continue;
+      if (!(t.textContent || '').includes('店铺名称')) continue;
       return t.querySelectorAll('.jx-table__row').length;
     }
     return 0;
   });
+  console.log('[上品] setCountryStock99: 国家数量', countryCount);
 
   for (let i = 0; i < countryCount; i++) {
-    // 点击该行的"编辑"按钮
+    // 点击该行的"编辑"按钮（不检查offsetParent，因为按钮可能被滚动隐藏）
     const editClicked = await page.evaluate((idx) => {
       const tables = document.querySelectorAll('.jx-table');
       for (const t of tables) {
-        if (!(t.textContent || '').includes('售卖')) continue;
+        if (!(t.textContent || '').includes('店铺名称')) continue;
         const rows = t.querySelectorAll('.jx-table__row');
-        if (idx >= rows.length) return null;
-        for (const b of rows[idx].querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) {
-            b.click(); return true;
-          }
+        if (idx >= rows.length) return 'index-out-of-range';
+        const row = rows[idx];
+        // 检查该行开关是否开启
+        const sw = row.querySelector('.jx-switch');
+        if (sw && !sw.classList.contains('is-checked')) return 'switch-off';
+        for (const b of row.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '编辑') { b.click(); return 'clicked'; }
         }
+        return 'no-edit-btn';
       }
-      return null;
+      return 'no-table';
     }, i);
-    if (!editClicked) continue;
-    await sleep(4000);
+    console.log('[上品] 国家', i, '编辑:', editClicked);
+    if (editClicked !== 'clicked') continue;
+    await sleep(5000); // 等弹窗加载（国家编辑弹窗内容多，需要更长时间）
+
+    await page.screenshot({ path: `debug-listing-country-edit-${i}.png` }).catch(() => {});
 
     // 在jx-dialog中找"库存"列的"批量"按钮
+    // 关键：不检查offsetParent（虚拟表格头的按钮可能检测不到可见性）
+    // 从最后一个jx-dialog开始找（最上层）
     const batchClicked = await page.evaluate(() => {
-      const dialogs = document.querySelectorAll('.jx-dialog');
-      for (const d of Array.from(dialogs).reverse()) {
+      const dialogs = Array.from(document.querySelectorAll('.jx-dialog')).reverse();
+      for (const d of dialogs) {
         if (getComputedStyle(d).display === 'none') continue;
         const body = d.querySelector('.jx-dialog__body');
         if (!body) continue;
-        const headers = body.querySelectorAll('.pro-virtual-table__header-cell');
-        for (const h of headers) {
-          if ((h.textContent || '').includes('库存') && (h.textContent || '').includes('批量')) {
-            const btn = h.querySelector('button');
-            if (btn) { btn.click(); return true; }
-          }
-        }
-        for (const b of body.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '批量') {
-            const parent = b.closest('.pro-virtual-table__header-cell, th, [class*="header"]');
-            if (parent && (parent.textContent || '').includes('库存')) {
-              b.click(); return true;
+
+        // 方法1：遍历所有header-cell，找包含"库存"文字且有button的
+        for (const h of body.querySelectorAll('.pro-virtual-table__header-cell')) {
+          const hText = (h.textContent || '').trim();
+          if (hText.includes('库存') && !hText.includes('仓库')) {
+            // 找这个cell内的所有button
+            for (const btn of h.querySelectorAll('button')) {
+              if ((btn.textContent || '').trim() === '批量') {
+                btn.click();
+                return { method: 1, headerText: hText };
+              }
             }
           }
+        }
+
+        // 方法2：找所有文字为"批量"的button，看它的父级header-cell是否包含"库存"
+        for (const btn of body.querySelectorAll('button')) {
+          if ((btn.textContent || '').trim() !== '批量') continue;
+          const cell = btn.closest('.pro-virtual-table__header-cell, th');
+          if (cell && (cell.textContent || '').includes('库存') && !(cell.textContent || '').includes('仓库')) {
+            btn.click();
+            return { method: 2 };
+          }
+        }
+
+        // 方法3：直接用XPath或text匹配最后一个"批量"按钮（库存是最后一列）
+        const allBtns = Array.from(body.querySelectorAll('button')).filter(b => (b.textContent || '').trim() === '批量');
+        if (allBtns.length > 0) {
+          // 库存通常是最后一个"批量"按钮
+          const lastBatch = allBtns[allBtns.length - 1];
+          lastBatch.click();
+          return { method: 3, totalBatchBtns: allBtns.length };
         }
       }
       return null;
     });
+    console.log('[上品] 库存批量按钮:', JSON.stringify(batchClicked));
     await sleep(2000);
 
+    await page.screenshot({ path: `debug-listing-country-batch-${i}.png` }).catch(() => {});
+
     if (batchClicked) {
-      // popover中输入99 + 确定
-      await page.evaluate(() => {
-        for (const p of document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"], [class*="popper"]')) {
+      // 在弹出的popover或el-dialog中输入99并确定
+      // 先尝试popover
+      let filled = await page.evaluate(() => {
+        for (const p of document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"]:not(.jx-popper__arrow), [class*="popper"]:not(.jx-popper__arrow)')) {
           if (getComputedStyle(p).display === 'none') continue;
-          const text = (p.textContent || '').trim();
-          if (text.length < 3 || text.length > 300) continue;
-          for (const inp of p.querySelectorAll('input')) {
+          const inputs = p.querySelectorAll('input');
+          const btns = Array.from(p.querySelectorAll('button')).filter(b => {
+            const t = (b.textContent || '').trim();
+            return t === '确定' || t === '应用';
+          });
+          if (inputs.length === 0 && btns.length === 0) continue;
+          // 填入99
+          for (const inp of inputs) {
             if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
               const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
               setter.call(inp, '99');
               inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
               break;
             }
           }
-          for (const b of p.querySelectorAll('button')) {
-            if (['确定', '应用'].includes((b.textContent || '').trim())) { b.click(); break; }
-          }
-          break;
+          // 点确定
+          for (const b of btns) { b.click(); break; }
+          return { type: 'popover', inputCount: inputs.length, btnCount: btns.length };
         }
+        return null;
       });
+
+      // 如果popover没找到，试el-dialog（"批量修改库存"）
+      if (!filled) {
+        filled = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            const title = (d.querySelector('.el-dialog__header') || {}).textContent || '';
+            if (!title.includes('批量修改') && !title.includes('库存')) continue;
+            const inputs = d.querySelectorAll('input');
+            for (const inp of inputs) {
+              if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(inp, '99');
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                break;
+              }
+            }
+            for (const b of d.querySelectorAll('button')) {
+              if ((b.textContent || '').trim() === '确定') { b.click(); break; }
+            }
+            return { type: 'dialog' };
+          }
+          return null;
+        });
+      }
+      console.log('[上品] 库存填入99:', JSON.stringify(filled));
       await sleep(2000);
     }
 
-    // 点jx-dialog的"确定"
+    await page.screenshot({ path: `debug-listing-country-after-${i}.png` }).catch(() => {});
+
+    // 点jx-dialog的"确定"关闭国家编辑弹窗
     await page.evaluate(() => {
-      const dialogs = document.querySelectorAll('.jx-dialog');
-      for (const d of Array.from(dialogs).reverse()) {
+      const dialogs = Array.from(document.querySelectorAll('.jx-dialog')).reverse();
+      for (const d of dialogs) {
         if (getComputedStyle(d).display === 'none') continue;
         const footer = d.querySelector('.jx-dialog__footer');
         if (!footer) continue;
