@@ -216,60 +216,107 @@ async function setCountryStock99(page) {
     await page.screenshot({ path: `debug-listing-country-batch-${i}.png` }).catch(() => {});
 
     if (batchClicked) {
-      // 在弹出的popover或el-dialog中输入99并确定
-      // 先尝试popover
-      let filled = await page.evaluate(() => {
-        for (const p of document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"]:not(.jx-popper__arrow), [class*="popper"]:not(.jx-popper__arrow)')) {
-          if (getComputedStyle(p).display === 'none') continue;
-          const inputs = p.querySelectorAll('input');
-          const btns = Array.from(p.querySelectorAll('button')).filter(b => {
-            const t = (b.textContent || '').trim();
-            return t === '确定' || t === '应用';
-          });
-          if (inputs.length === 0 && btns.length === 0) continue;
-          // 填入99
-          for (const inp of inputs) {
-            if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
-              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-              setter.call(inp, '99');
-              inp.dispatchEvent(new Event('input', { bubbles: true }));
-              inp.dispatchEvent(new Event('change', { bubbles: true }));
-              break;
-            }
-          }
-          // 点确定
-          for (const b of btns) { b.click(); break; }
-          return { type: 'popover', inputCount: inputs.length, btnCount: btns.length };
-        }
-        return null;
-      });
+      // "批量修改库存"弹窗是el-dialog，由Vue teleport到body下的el-dialog__wrapper中
+      // 它不在jx-dialog内部，而是一个独立的顶层el-dialog
+      // 从截图确认结构：标题"批量修改库存"，radio"统一将库存设置为"，一个输入框，取消/确定按钮
 
-      // 如果popover没找到，试el-dialog（"批量修改库存"）
-      if (!filled) {
-        filled = await page.evaluate(() => {
-          for (const d of document.querySelectorAll('.el-dialog')) {
-            if (getComputedStyle(d).display === 'none') continue;
-            const title = (d.querySelector('.el-dialog__header') || {}).textContent || '';
-            if (!title.includes('批量修改') && !title.includes('库存')) continue;
-            const inputs = d.querySelectorAll('input');
-            for (const inp of inputs) {
-              if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                setter.call(inp, '99');
-                inp.dispatchEvent(new Event('input', { bubbles: true }));
-                break;
+      // 等弹窗渲染（el-dialog可能需要动画时间）
+      await sleep(1000);
+
+      let filled = await page.evaluate(() => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+
+        // 策略1：搜索所有el-dialog__wrapper，找包含"批量修改库存"的
+        for (const wrapper of document.querySelectorAll('.el-dialog__wrapper')) {
+          const style = getComputedStyle(wrapper);
+          if (style.display === 'none') continue;
+          const dialog = wrapper.querySelector('.el-dialog');
+          if (!dialog) continue;
+          const title = (dialog.querySelector('.el-dialog__header')?.textContent || '').trim();
+          if (!title.includes('批量修改库存') && !title.includes('修改库存')) continue;
+          // 找输入框
+          const body = dialog.querySelector('.el-dialog__body');
+          if (!body) continue;
+          for (const inp of body.querySelectorAll('input')) {
+            if (inp.type === 'hidden' || inp.type === 'radio' || inp.type === 'checkbox') continue;
+            setter.call(inp, '99');
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            // 点确定
+            const footer = dialog.querySelector('.el-dialog__footer');
+            if (footer) {
+              for (const b of footer.querySelectorAll('button')) {
+                if ((b.textContent || '').trim() === '确定') { b.click(); break; }
               }
             }
+            return { type: 'el-dialog-wrapper', title };
+          }
+        }
+
+        // 策略2：搜索所有可见el-dialog（不通过wrapper）
+        for (const d of document.querySelectorAll('.el-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
+          if (!title.includes('库存') && !title.includes('批量修改')) continue;
+          const body = d.querySelector('.el-dialog__body');
+          if (!body) continue;
+          for (const inp of body.querySelectorAll('input')) {
+            if (inp.type === 'hidden' || inp.type === 'radio' || inp.type === 'checkbox') continue;
+            setter.call(inp, '99');
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
             for (const b of d.querySelectorAll('button')) {
               if ((b.textContent || '').trim() === '确定') { b.click(); break; }
             }
-            return { type: 'dialog' };
+            return { type: 'el-dialog', title };
           }
-          return null;
-        });
-      }
+        }
+
+        // 策略3：找popover/popper（某些版本可能用popover）
+        for (const p of document.querySelectorAll('.el-popover, .jx-popper')) {
+          if (getComputedStyle(p).display === 'none') continue;
+          const text = (p.textContent || '').trim();
+          if (text.length < 3 || text.length > 300) continue;
+          const inputs = p.querySelectorAll('input');
+          if (inputs.length === 0) continue;
+          for (const inp of inputs) {
+            if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
+              setter.call(inp, '99');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              break;
+            }
+          }
+          for (const b of p.querySelectorAll('button')) {
+            if (['确定', '应用'].includes((b.textContent || '').trim())) { b.click(); break; }
+          }
+          return { type: 'popover' };
+        }
+
+        // 策略4：暴力搜索——找页面上所有可见的、最近出现的数字输入框
+        const allInputs = document.querySelectorAll('input');
+        for (const inp of allInputs) {
+          if (inp.type === 'hidden' || inp.type === 'radio' || inp.type === 'checkbox') continue;
+          if (!inp.offsetParent) continue;
+          const rect = inp.getBoundingClientRect();
+          // 在屏幕中间区域（弹窗位置）的输入框
+          if (rect.x > 300 && rect.x < 900 && rect.y > 100 && rect.y < 500 && rect.width > 50) {
+            // 检查附近是否有"库存"文字
+            const parent = inp.closest('.el-dialog, .el-dialog__body, [class*="batch"], [class*="dialog"]');
+            if (parent && (parent.textContent || '').includes('库存')) {
+              setter.call(inp, '99');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              // 找附近的确定按钮
+              for (const b of (parent.querySelectorAll('button') || [])) {
+                if ((b.textContent || '').trim() === '确定') { b.click(); break; }
+              }
+              return { type: 'brute-force' };
+            }
+          }
+        }
+
+        return null;
+      });
       console.log('[上品] 库存填入99:', JSON.stringify(filled));
-      await sleep(2000);
+      await sleep(3000);
     }
 
     await page.screenshot({ path: `debug-listing-country-after-${i}.png` }).catch(() => {});
