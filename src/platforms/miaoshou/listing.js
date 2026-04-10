@@ -111,16 +111,22 @@ async function listOneProduct(page, productIndex) {
     progress(1, '选择店铺...');
     console.log('[上品] 步骤1: 选择店铺');
 
+    // 等待虚拟滚动表格加载
+    await page.waitForSelector('.vue-recycle-scroller__item-view', { timeout: 15000 }).catch(() => {});
+    await sleep(2000);
+
     // 选中商品checkbox
     const cbClicked = await page.evaluate((idx) => {
-      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
-      if (idx >= rows.length) return null;
-      const row = rows[idx];
-      const cb = row.querySelector('label.jx-checkbox, .jx-checkbox');
-      if (cb && !cb.classList.contains('is-checked')) { cb.click(); return true; }
-      return cb ? 'already-checked' : null;
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      if (idx >= views.length) return { error: 'index-out-of-range', total: views.length };
+      const view = views[idx];
+      const cb = view.querySelector('.jx-checkbox');
+      if (!cb) return { error: 'no-checkbox' };
+      if (!cb.classList.contains('is-checked')) { cb.click(); return { ok: true }; }
+      return { ok: true, note: 'already-checked' };
     }, productIndex);
-    if (!cbClicked) throw new Error('未找到商品行或checkbox, index=' + productIndex);
+    if (cbClicked?.error) throw new Error('未找到商品行或checkbox: ' + cbClicked.error + (cbClicked.total != null ? ', 共' + cbClicked.total + '行' : '') + ', index=' + productIndex);
+    console.log('[上品] checkbox:', JSON.stringify(cbClicked));
     await sleep(500);
 
     // 点击顶部工具栏"选择店铺"
@@ -170,10 +176,9 @@ async function listOneProduct(page, productIndex) {
     console.log('[上品] 步骤2: 打开编辑');
 
     await page.evaluate((idx) => {
-      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
-      if (idx >= rows.length) return;
-      const row = rows[idx];
-      for (const b of row.querySelectorAll('button, a')) {
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      if (idx >= views.length) return;
+      for (const b of views[idx].querySelectorAll('button, a')) {
         if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) { b.click(); return; }
       }
     }, productIndex);
@@ -604,9 +609,9 @@ async function listOneProduct(page, productIndex) {
 
     // 确保商品选中
     await page.evaluate((idx) => {
-      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
-      if (idx >= rows.length) return;
-      const cb = rows[idx].querySelector('label.jx-checkbox, .jx-checkbox');
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      if (idx >= views.length) return;
+      const cb = views[idx].querySelector('.jx-checkbox');
       if (cb && !cb.classList.contains('is-checked')) cb.click();
     }, productIndex);
     await sleep(500);
@@ -641,9 +646,9 @@ async function listOneProduct(page, productIndex) {
 
     // 取消选中
     await page.evaluate((idx) => {
-      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
-      if (idx >= rows.length) return;
-      const cb = rows[idx].querySelector('label.jx-checkbox.is-checked, .jx-checkbox.is-checked');
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      if (idx >= views.length) return;
+      const cb = views[idx].querySelector('.jx-checkbox.is-checked');
       if (cb) cb.click();
     }, productIndex);
     await sleep(500);
