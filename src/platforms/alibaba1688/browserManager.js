@@ -26,7 +26,7 @@ module.exports = {
     console.log('[浏览器] 正在启动...');
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, {
       headless: false,
-      proxy: { server: 'http://127.0.0.1:7890' },
+      proxy: { server: 'http://127.0.0.1:7897' },
       viewport: { width: 1280, height: 800 },
       args: ['--no-first-run', '--no-default-browser-check']
     });

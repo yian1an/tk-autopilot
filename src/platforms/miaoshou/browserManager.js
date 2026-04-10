@@ -23,7 +23,7 @@ module.exports = {
     console.log('[妙手浏览器] 启动中，用户数据目录:', USER_DATA_DIR);
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, {
       headless: false,
-      proxy: { server: 'http://127.0.0.1:7890' },
+      proxy: { server: 'http://127.0.0.1:7897' },
       viewport: { width: 1400, height: 900 },
       args: [
         '--no-first-run', '--no-default-browser-check',

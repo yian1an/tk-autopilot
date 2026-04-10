@@ -17,7 +17,7 @@
     "headless": true,
     "slowMo": 100,
     "timeout": 30000,
-    "proxy": "127.0.0.1:7890"
+    "proxy": "127.0.0.1:7897"
   },
   "ai": {
     "minFilterScore": 60,
