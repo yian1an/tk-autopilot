@@ -98,6 +98,135 @@ async function clickTab(page, tabName) {
   await sleep(1500);
 }
 
+// 检测页面上的错误提示
+async function checkForError(page, context) {
+  const errorText = await page.evaluate(() => {
+    // el-message 错误提示（顶部横幅）
+    for (const m of document.querySelectorAll('.el-message--error, .jx-message--error')) {
+      if (m.offsetParent !== null) return (m.textContent || '').trim().slice(0, 100);
+    }
+    // el-message-box 错误弹窗
+    for (const d of document.querySelectorAll('.el-message-box')) {
+      if (getComputedStyle(d).display === 'none') continue;
+      const text = (d.textContent || '').trim();
+      if (text.includes('有误') || text.includes('失败') || text.includes('错误')) return text.slice(0, 100);
+    }
+    return null;
+  });
+  if (errorText) {
+    console.error('[上品] 检测到错误 [' + context + ']:', errorText);
+    // 关闭错误弹窗
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-message-box')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        for (const b of d.querySelectorAll('button')) { b.click(); break; }
+      }
+    });
+    await sleep(500);
+    throw new Error(context + ': ' + errorText);
+  }
+}
+
+// 为当前店铺的多国家售卖设置库存99
+// 前提：已在多国家售卖Tab，且国家开关已开启
+async function setCountryStock99(page) {
+  const countryCount = await page.evaluate(() => {
+    const tables = document.querySelectorAll('.jx-table');
+    for (const t of tables) {
+      if (!(t.textContent || '').includes('售卖')) continue;
+      return t.querySelectorAll('.jx-table__row').length;
+    }
+    return 0;
+  });
+
+  for (let i = 0; i < countryCount; i++) {
+    // 点击该行的"编辑"按钮
+    const editClicked = await page.evaluate((idx) => {
+      const tables = document.querySelectorAll('.jx-table');
+      for (const t of tables) {
+        if (!(t.textContent || '').includes('售卖')) continue;
+        const rows = t.querySelectorAll('.jx-table__row');
+        if (idx >= rows.length) return null;
+        for (const b of rows[idx].querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) {
+            b.click(); return true;
+          }
+        }
+      }
+      return null;
+    }, i);
+    if (!editClicked) continue;
+    await sleep(4000);
+
+    // 在jx-dialog中找"库存"列的"批量"按钮
+    const batchClicked = await page.evaluate(() => {
+      const dialogs = document.querySelectorAll('.jx-dialog');
+      for (const d of Array.from(dialogs).reverse()) {
+        if (getComputedStyle(d).display === 'none') continue;
+        const body = d.querySelector('.jx-dialog__body');
+        if (!body) continue;
+        const headers = body.querySelectorAll('.pro-virtual-table__header-cell');
+        for (const h of headers) {
+          if ((h.textContent || '').includes('库存') && (h.textContent || '').includes('批量')) {
+            const btn = h.querySelector('button');
+            if (btn) { btn.click(); return true; }
+          }
+        }
+        for (const b of body.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '批量') {
+            const parent = b.closest('.pro-virtual-table__header-cell, th, [class*="header"]');
+            if (parent && (parent.textContent || '').includes('库存')) {
+              b.click(); return true;
+            }
+          }
+        }
+      }
+      return null;
+    });
+    await sleep(2000);
+
+    if (batchClicked) {
+      // popover中输入99 + 确定
+      await page.evaluate(() => {
+        for (const p of document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"], [class*="popper"]')) {
+          if (getComputedStyle(p).display === 'none') continue;
+          const text = (p.textContent || '').trim();
+          if (text.length < 3 || text.length > 300) continue;
+          for (const inp of p.querySelectorAll('input')) {
+            if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              setter.call(inp, '99');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              break;
+            }
+          }
+          for (const b of p.querySelectorAll('button')) {
+            if (['确定', '应用'].includes((b.textContent || '').trim())) { b.click(); break; }
+          }
+          break;
+        }
+      });
+      await sleep(2000);
+    }
+
+    // 点jx-dialog的"确定"
+    await page.evaluate(() => {
+      const dialogs = document.querySelectorAll('.jx-dialog');
+      for (const d of Array.from(dialogs).reverse()) {
+        if (getComputedStyle(d).display === 'none') continue;
+        const footer = d.querySelector('.jx-dialog__footer');
+        if (!footer) continue;
+        for (const b of footer.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+        }
+      }
+    });
+    await sleep(3000);
+    await closeAllDialogs(page);
+    await sleep(1000);
+  }
+}
+
 /**
  * 单个商品全自动上品流程
  * @param {Page} page - 妙手采集箱页面
@@ -321,6 +450,7 @@ async function listOneProduct(page, productIndex) {
       });
       await sleep(2000);
       console.log('[上品] 本地展示价批量已应用');
+      await checkForError(page, '本地展示价设置');
     }
 
     // 5b: 库存批量设为99
@@ -367,6 +497,7 @@ async function listOneProduct(page, productIndex) {
       });
       await sleep(2000);
       console.log('[上品] 库存已设为99');
+      await checkForError(page, '库存设置');
     }
 
     await page.screenshot({ path: 'debug-listing-step5.png' }).catch(() => {});
@@ -440,51 +571,137 @@ async function listOneProduct(page, productIndex) {
 
     await clickTab(page, '多国家售卖');
 
-    // 找到店铺表格中的编辑按钮，点击设库存
-    const countryEditCount = await page.evaluate(() => {
-      const table = document.querySelector('.collect-box-editor .jx-table');
-      if (!table) return 0;
-      const rows = table.querySelectorAll('.jx-table__row');
-      let count = 0;
-      for (const row of rows) {
-        // 开启开关
-        const sw = row.querySelector('.jx-switch:not(.is-checked)');
-        if (sw) sw.click();
-        count++;
-      }
-      return count;
-    });
-    console.log('[上品] 国家数量:', countryEditCount);
-    await sleep(1000);
-
-    // 逐个国家点编辑设库存
-    for (let i = 0; i < countryEditCount; i++) {
-      await page.evaluate((idx) => {
-        const table = document.querySelector('.collect-box-editor .jx-table');
-        if (!table) return;
-        const rows = table.querySelectorAll('.jx-table__row');
-        if (idx < rows.length) {
-          const btn = rows[idx].querySelector('button');
-          if (btn && (btn.textContent || '').trim() === '编辑') btn.click();
+    // 8a: 开启所有未开启的国家开关
+    const switchResults = await page.evaluate(() => {
+      const tables = document.querySelectorAll('.jx-table');
+      for (const t of tables) {
+        if (!(t.textContent || '').includes('售卖')) continue;
+        const rows = t.querySelectorAll('.jx-table__row');
+        const results = [];
+        for (const row of rows) {
+          const sw = row.querySelector('.jx-switch');
+          if (!sw) { results.push({ switchFound: false }); continue; }
+          const wasOn = sw.classList.contains('is-checked');
+          if (!wasOn) sw.click();
+          results.push({ wasOn, toggled: !wasOn });
         }
-      }, i);
-      await sleep(3000);
+        return results;
+      }
+      return [];
+    });
+    console.log('[上品] 国家开关:', JSON.stringify(switchResults));
+    await sleep(3000); // 等待开关生效，编辑按钮出现
 
-      // 在弹窗中保存修改
-      await page.evaluate(() => {
-        for (const d of document.querySelectorAll('.el-dialog')) {
+    // 8b: 逐个国家点编辑设库存99
+    const countryCount = switchResults.length;
+    for (let i = 0; i < countryCount; i++) {
+      console.log('[上品] 设置第', i + 1, '个国家库存');
+
+      // 点击该行的"编辑"按钮
+      const editClicked = await page.evaluate((idx) => {
+        const tables = document.querySelectorAll('.jx-table');
+        for (const t of tables) {
+          if (!(t.textContent || '').includes('售卖')) continue;
+          const rows = t.querySelectorAll('.jx-table__row');
+          if (idx >= rows.length) return null;
+          for (const b of rows[idx].querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) {
+              b.click(); return true;
+            }
+          }
+        }
+        return null;
+      }, i);
+      if (!editClicked) {
+        console.log('[上品] 警告: 第', i + 1, '个国家未找到编辑按钮');
+        continue;
+      }
+      await sleep(4000); // 等弹窗加载
+
+      // 在jx-dialog中找"库存"列的"批量"按钮并点击
+      const batchClicked = await page.evaluate(() => {
+        // 找最上层的jx-dialog（国家编辑弹窗）
+        const dialogs = document.querySelectorAll('.jx-dialog');
+        for (const d of Array.from(dialogs).reverse()) {
           if (getComputedStyle(d).display === 'none') continue;
-          if (!(d.textContent || '').includes('批量产品编辑')) continue;
-          for (const b of d.querySelectorAll('button')) {
-            if ((b.textContent || '').trim() === '保存修改') { b.click(); return; }
+          const body = d.querySelector('.jx-dialog__body');
+          if (!body) continue;
+          // 找表头中"库存"列的"批量"按钮
+          const headers = body.querySelectorAll('.pro-virtual-table__header-cell');
+          for (const h of headers) {
+            const text = (h.textContent || '').trim();
+            if (text.includes('库存') && text.includes('批量')) {
+              const btn = h.querySelector('button');
+              if (btn) { btn.click(); return 'clicked-header'; }
+            }
+          }
+          // 也找独立的"批量"按钮
+          for (const b of body.querySelectorAll('button')) {
+            const t = (b.textContent || '').trim();
+            if (t === '批量' && b.offsetParent !== null) {
+              // 检查附近有"库存"文字
+              const parent = b.closest('.pro-virtual-table__header-cell, th, [class*="header"]');
+              if (parent && (parent.textContent || '').includes('库存')) {
+                b.click(); return 'clicked-btn';
+              }
+            }
+          }
+        }
+        return null;
+      });
+      console.log('[上品] 库存批量按钮:', batchClicked);
+      await sleep(2000);
+
+      if (batchClicked) {
+        // 在popover中输入99并确定
+        await page.evaluate(() => {
+          // 找popover/popper
+          const popovers = document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"], [class*="popper"]');
+          for (const p of popovers) {
+            if (getComputedStyle(p).display === 'none') continue;
+            const text = (p.textContent || '').trim();
+            if (text.length < 3 || text.length > 300) continue;
+            // 找输入框填99
+            const inputs = p.querySelectorAll('input');
+            for (const inp of inputs) {
+              if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(inp, '99');
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                break;
+              }
+            }
+            // 找确定按钮
+            for (const b of p.querySelectorAll('button')) {
+              const t = (b.textContent || '').trim();
+              if (t === '确定' || t === '应用') { b.click(); break; }
+            }
+            break;
+          }
+        });
+        await sleep(2000);
+        console.log('[上品] 库存已设为99');
+      }
+
+      // 点击jx-dialog的"确定"保存
+      await page.evaluate(() => {
+        const dialogs = document.querySelectorAll('.jx-dialog');
+        for (const d of Array.from(dialogs).reverse()) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const body = d.querySelector('.jx-dialog__body');
+          if (!body) continue;
+          const footer = d.querySelector('.jx-dialog__footer');
+          if (!footer) continue;
+          for (const b of footer.querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
           }
         }
       });
-      await sleep(2000);
+      await sleep(3000);
 
-      // 关闭提示
+      // 关闭可能的提示弹窗
       await closeAllDialogs(page);
-      await sleep(500);
+      await sleep(1000);
     }
 
     await page.screenshot({ path: 'debug-listing-step8.png' }).catch(() => {});
@@ -493,6 +710,32 @@ async function listOneProduct(page, productIndex) {
     progress(8, '保存并同步到其他店铺...');
     console.log('[上品] 步骤9: 保存并同步');
 
+    // 先验证多国家库存（切回多国家Tab确认）
+    await clickTab(page, '多国家售卖');
+    const stockCheck = await page.evaluate(() => {
+      const tables = document.querySelectorAll('.jx-table');
+      for (const t of tables) {
+        if (!(t.textContent || '').includes('售卖')) continue;
+        const rows = t.querySelectorAll('.jx-table__row');
+        return Array.from(rows).map(r => {
+          const cells = Array.from(r.querySelectorAll('td'));
+          const stockCell = cells[4]; // 总库存列
+          return { stock: stockCell ? (stockCell.textContent || '').trim() : '?', status: cells[2] ? (cells[2].textContent || '').trim() : '?' };
+        });
+      }
+      return [];
+    });
+    console.log('[上品] 多国家库存验证:', JSON.stringify(stockCheck));
+
+    // 如果库存仍为0，重新执行步骤8
+    const needsRetry = stockCheck.some(c => c.stock === '0' && c.status.includes('售卖'));
+    if (needsRetry) {
+      console.log('[上品] 库存为0，重新尝试设置...');
+      await setCountryStock99(page);
+      await sleep(2000);
+    }
+
+    // 点击"保存并同步到其他店铺"
     await page.evaluate(() => {
       for (const b of document.querySelectorAll('button')) {
         if ((b.textContent || '').trim().includes('保存并同步到其他店铺') && b.offsetParent !== null) {
@@ -502,14 +745,13 @@ async function listOneProduct(page, productIndex) {
     });
     await sleep(3000);
 
-    // 截图同步弹窗
     await page.screenshot({ path: 'debug-listing-step9-sync-popup.png' }).catch(() => {});
 
     // 全选 + 确定（如果有弹窗）
     await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"]')) {
+      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"], .jx-overlay-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
-        if (!(d.textContent || '').includes('同步')) continue;
+        if (!(d.textContent || '').includes('同步') && !(d.textContent || '').includes('选择')) continue;
         for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox')) {
           if ((cb.textContent || '').includes('全选') && !cb.classList.contains('is-checked')) cb.click();
         }
@@ -518,7 +760,10 @@ async function listOneProduct(page, productIndex) {
         }
       }
     });
-    await sleep(3000);
+    await sleep(5000);
+
+    // 检查错误
+    await checkForError(page, '保存并同步');
     await closeAllDialogs(page);
 
     await page.screenshot({ path: 'debug-listing-step9.png' }).catch(() => {});
@@ -527,7 +772,7 @@ async function listOneProduct(page, productIndex) {
     progress(9, '设置其他店铺...');
     console.log('[上品] 步骤10: 其他店铺');
 
-    // 先切到店铺模式
+    // 切到店铺模式
     await page.evaluate(() => {
       for (const el of document.querySelectorAll('button, a, span, div')) {
         if ((el.textContent || '').trim() === '店铺模式' && el.offsetParent !== null) { el.click(); return; }
@@ -535,7 +780,6 @@ async function listOneProduct(page, productIndex) {
     });
     await sleep(2000);
 
-    // 获取所有店铺
     const shopCount = await page.evaluate(() => {
       const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
       return items.length;
@@ -549,23 +793,33 @@ async function listOneProduct(page, productIndex) {
       }, si);
       if (isActive) continue;
 
-      // 切换到该店铺
+      const shopName = await page.evaluate((idx) => {
+        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
+        return idx < items.length ? (items[idx].textContent || '').trim().slice(0, 30) : '';
+      }, si);
+      console.log('[上品] 切换到店铺:', shopName);
+
       await page.evaluate((idx) => {
         const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
         if (idx < items.length) items[idx].click();
       }, si);
       await sleep(2000);
 
-      // 切到多国家售卖Tab，开启开关
+      // 切到多国家售卖Tab
       await clickTab(page, '多国家售卖');
+
+      // 开启开关 + 设库存
       await page.evaluate(() => {
-        const table = document.querySelector('.collect-box-editor .jx-table');
-        if (!table) return;
-        for (const sw of table.querySelectorAll('.jx-switch:not(.is-checked)')) {
-          sw.click();
+        const tables = document.querySelectorAll('.jx-table');
+        for (const t of tables) {
+          if (!(t.textContent || '').includes('售卖')) continue;
+          for (const sw of t.querySelectorAll('.jx-switch:not(.is-checked)')) sw.click();
         }
       });
-      await sleep(1000);
+      await sleep(3000);
+
+      // 设置库存99（与步骤8相同逻辑）
+      await setCountryStock99(page);
 
       // 保存修改
       await page.evaluate(() => {
@@ -575,7 +829,8 @@ async function listOneProduct(page, productIndex) {
           if ((b.textContent || '').trim() === '保存修改') { b.click(); return; }
         }
       });
-      await sleep(2000);
+      await sleep(3000);
+      await checkForError(page, '其他店铺保存');
       await closeAllDialogs(page);
     }
 
