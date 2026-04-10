@@ -1,0 +1,663 @@
+const miaoshouBrowser = require('./browserManager');
+const progressManager = require('../../shared/progressManager');
+const axios = require('axios');
+const config = require(require('path').join(__dirname, '../../../config/default.json'));
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// 品类重量尺寸对照表
+const CATEGORY_SPECS = {
+  '手镯': { weight: 80, length: 12, width: 15, height: 2 },
+  '手链': { weight: 80, length: 12, width: 15, height: 2 },
+  '耳环': { weight: 80, length: 12, width: 15, height: 2 },
+  '项链': { weight: 80, length: 12, width: 15, height: 2 },
+  '戒指': { weight: 80, length: 12, width: 15, height: 2 },
+  '发饰': { weight: 120, length: 12, width: 15, height: 2 },
+  '假发': { weight: 200, length: 15, width: 15, height: 5 },
+  '帽子': { weight: 200, length: 25, width: 30, height: 15 },
+  '手表': { weight: 200, length: 12, width: 12, height: 10 },
+  '围巾': { weight: 200, length: 25, width: 30, height: 3 },
+  '钥匙扣': { weight: 80, length: 12, width: 15, height: 2 },
+  '发箍': { weight: 150, length: 25, width: 25, height: 5 },
+  'default': { weight: 80, length: 12, width: 15, height: 2 }
+};
+
+// 根据商品标题判断品类并返回对应的重量尺寸
+function getSpecsByTitle(title) {
+  for (const [keyword, specs] of Object.entries(CATEGORY_SPECS)) {
+    if (keyword !== 'default' && title.includes(keyword)) {
+      return specs;
+    }
+  }
+  return CATEGORY_SPECS['default'];
+}
+
+// 用Qwen AI检测标题中的店铺名并返回清理后的标题
+async function cleanShopNameFromText(text) {
+  try {
+    const response = await axios.post(config.qwen.apiUrl, {
+      model: 'qwen3-vl-flash',
+      messages: [{
+        role: 'system',
+        content: '你是一个电商标题清理助手。用户给你一段商品标题或描述文字，你需要找出其中疑似店铺名/品牌名的词并删除。判断标准：与产品本身无关的、全大写的、像品牌名/店铺名的词，通常在标题开头。只返回清理后的文字，不要解释。如果没有需要删除的内容，原样返回。'
+      }, {
+        role: 'user',
+        content: text
+      }],
+      max_tokens: 500
+    }, {
+      headers: { 'Authorization': 'Bearer ' + config.qwen.apiKey, 'Content-Type': 'application/json' },
+      timeout: 15000,
+      proxy: false
+    });
+    const cleaned = response.data.choices[0].message.content.trim();
+    if (cleaned && cleaned.length > 0) {
+      console.log('[上品] 标题清理:', text.slice(0, 30), '→', cleaned.slice(0, 30));
+      return cleaned;
+    }
+    return text;
+  } catch (e) {
+    console.error('[上品] 标题清理失败:', e.message);
+    return text;
+  }
+}
+
+// evaluate辅助：在页面内点击匹配文字的元素
+async function evalClick(page, selector, textMatch) {
+  return page.evaluate(({ sel, txt }) => {
+    for (const el of document.querySelectorAll(sel)) {
+      if (txt && !(el.textContent || '').trim().includes(txt)) continue;
+      if (el.offsetParent === null && el.type !== 'checkbox') continue;
+      el.click();
+      return (el.textContent || '').trim().slice(0, 50);
+    }
+    return null;
+  }, { sel: selector, txt: textMatch });
+}
+
+// evaluate辅助：关闭所有可见弹窗
+async function closeAllDialogs(page) {
+  await page.evaluate(() => {
+    for (const d of document.querySelectorAll('[role="dialog"], .el-dialog, .jx-overlay-dialog, .el-message-box')) {
+      if (getComputedStyle(d).display === 'none') continue;
+      for (const b of d.querySelectorAll('button')) {
+        const t = (b.textContent || '').trim();
+        if (t === '取消' || t === '知道了' || t === '关闭' || t === '确定') { b.click(); break; }
+      }
+    }
+  });
+  await sleep(500);
+}
+
+// evaluate辅助：点击Tab
+async function clickTab(page, tabName) {
+  await page.evaluate((name) => {
+    for (const t of document.querySelectorAll('.scroll-menu-nav__item')) {
+      if ((t.textContent || '').trim().includes(name)) { t.click(); return; }
+    }
+  }, tabName);
+  await sleep(1500);
+}
+
+/**
+ * 单个商品全自动上品流程
+ * @param {Page} page - 妙手采集箱页面
+ * @param {number} productIndex - 商品在当前页的行索引
+ */
+async function listOneProduct(page, productIndex) {
+  const progress = (step, msg) => progressManager.setProgress('listing', step, 'running', msg);
+
+  try {
+    // ============ 步骤1：选择店铺 ============
+    progress(1, '选择店铺...');
+    console.log('[上品] 步骤1: 选择店铺');
+
+    // 选中商品checkbox
+    const cbClicked = await page.evaluate((idx) => {
+      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
+      if (idx >= rows.length) return null;
+      const row = rows[idx];
+      const cb = row.querySelector('label.jx-checkbox, .jx-checkbox');
+      if (cb && !cb.classList.contains('is-checked')) { cb.click(); return true; }
+      return cb ? 'already-checked' : null;
+    }, productIndex);
+    if (!cbClicked) throw new Error('未找到商品行或checkbox, index=' + productIndex);
+    await sleep(500);
+
+    // 点击顶部工具栏"选择店铺"
+    const shopClicked = await page.evaluate(() => {
+      const bar = document.querySelector('.sticky-operate-box, .collect-box-batch-operate-group-v2');
+      if (!bar) return null;
+      for (const b of bar.querySelectorAll('button')) {
+        if ((b.textContent || '').trim() === '选择店铺') { b.click(); return true; }
+      }
+      return null;
+    });
+    if (!shopClicked) console.log('[上品] 警告: 未找到顶部"选择店铺"按钮');
+    await sleep(2000);
+
+    // 弹窗中全选 + 确定
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if (!(d.textContent || '').includes('店铺')) continue;
+        // 全选
+        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox')) {
+          const t = (cb.textContent || '').trim();
+          if ((t.includes('全选') || t.includes('选择所有')) && !cb.classList.contains('is-checked')) {
+            cb.click(); break;
+          }
+        }
+      }
+    });
+    await sleep(500);
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if (!(d.textContent || '').includes('店铺')) continue;
+        for (const b of d.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+        }
+      }
+    });
+    await sleep(2000);
+
+    // 关闭可能的提示弹窗
+    await closeAllDialogs(page);
+    await page.screenshot({ path: 'debug-listing-step1.png' }).catch(() => {});
+
+    // ============ 步骤2：点击编辑 ============
+    progress(2, '打开编辑面板...');
+    console.log('[上品] 步骤2: 打开编辑');
+
+    await page.evaluate((idx) => {
+      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
+      if (idx >= rows.length) return;
+      const row = rows[idx];
+      for (const b of row.querySelectorAll('button, a')) {
+        if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) { b.click(); return; }
+      }
+    }, productIndex);
+    await sleep(6000);
+
+    // 关闭"选择编辑站点"弹窗
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if ((d.textContent || '').includes('选择编辑站点')) {
+          for (const b of d.querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '取消') { b.click(); return; }
+          }
+        }
+      }
+    });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-listing-step2.png' }).catch(() => {});
+
+    // ============ 步骤3：基本信息Tab - 清理标题和描述 ============
+    progress(3, '清理标题和描述...');
+    console.log('[上品] 步骤3: 清理标题和描述');
+
+    await clickTab(page, '基本信息');
+
+    // 3a: 读取并清理产品标题
+    const currentTitle = await page.evaluate(() => {
+      const fis = document.querySelectorAll('.jx-form-item');
+      for (const fi of fis) {
+        const label = fi.querySelector('.jx-form-item__label');
+        if (!label || !(label.textContent || '').includes('产品标题')) continue;
+        const input = fi.querySelector('input.jx-input__inner');
+        return input ? input.value : null;
+      }
+      return null;
+    });
+
+    let productTitle = currentTitle || '';
+    if (currentTitle && currentTitle.length > 5) {
+      const cleanedTitle = await cleanShopNameFromText(currentTitle);
+      if (cleanedTitle !== currentTitle) {
+        await page.evaluate((newTitle) => {
+          const fis = document.querySelectorAll('.jx-form-item');
+          for (const fi of fis) {
+            const label = fi.querySelector('.jx-form-item__label');
+            if (!label || !(label.textContent || '').includes('产品标题')) continue;
+            const input = fi.querySelector('input.jx-input__inner');
+            if (!input) continue;
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, newTitle);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+          }
+        }, cleanedTitle);
+        productTitle = cleanedTitle;
+        await sleep(500);
+        console.log('[上品] 标题已清理');
+      }
+    }
+
+    // 3b: 清理产品描述中的文字（TinyMCE iframe）
+    const descCleaned = await (async () => {
+      try {
+        const frames = page.frames();
+        for (const f of frames) {
+          const isEditor = await f.evaluate(() =>
+            document.body?.id?.includes('tinymce') || document.body?.contentEditable === 'true'
+          ).catch(() => false);
+          if (!isEditor) continue;
+
+          const textContent = await f.evaluate(() => {
+            const text = document.body.innerText?.trim() || '';
+            return text;
+          });
+          if (textContent.length < 5) continue;
+
+          const cleaned = await cleanShopNameFromText(textContent);
+          if (cleaned !== textContent) {
+            // 替换文字节点，保留图片
+            await f.evaluate((args) => {
+              const [oldText, newText] = args;
+              const html = document.body.innerHTML;
+              document.body.innerHTML = html.replace(oldText, newText);
+            }, [textContent, cleaned]);
+            console.log('[上品] 描述已清理');
+            return true;
+          }
+        }
+      } catch (e) { console.log('[上品] 描述清理跳过:', e.message); }
+      return false;
+    })();
+
+    await page.screenshot({ path: 'debug-listing-step3.png' }).catch(() => {});
+
+    // ============ 步骤4-5：销售属性Tab - 定价和库存 ============
+    progress(4, '设置定价和库存...');
+    console.log('[上品] 步骤4-5: 定价和库存');
+
+    await clickTab(page, '销售属性');
+
+    // 滚到SKU表格
+    await page.evaluate(() => {
+      const t = document.querySelector('.collect-box-editor .pro-virtual-table');
+      if (t) t.scrollIntoView({ block: 'center' });
+    });
+    await sleep(1000);
+
+    // 5a: 本地展示价批量设置
+    const priceClicked = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return null;
+      const cells = editor.querySelectorAll('.pro-virtual-table__header-cell');
+      for (const c of cells) {
+        if ((c.textContent || '').includes('本地展示价')) {
+          const btn = c.querySelector('button');
+          if (btn) { btn.click(); return true; }
+        }
+      }
+      return null;
+    });
+    if (priceClicked) {
+      await sleep(2000);
+      await page.screenshot({ path: 'debug-listing-step4-price-popup.png' }).catch(() => {});
+
+      // 在弹窗中操作（弹窗是el-dialog "批量修改本地展示价"）
+      // 找到弹窗内的确定按钮，先截图看结构，然后点确定
+      await page.evaluate(() => {
+        // 找到"批量修改本地展示价"弹窗
+        for (const d of document.querySelectorAll('.el-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
+          if (!title.includes('批量修改') && !title.includes('本地展示价')) continue;
+
+          // 默认修改方式通常已经是"修改定价模板"或"使用公式"
+          // 点确定应用当前设置
+          for (const b of d.querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+          }
+        }
+      });
+      await sleep(2000);
+      console.log('[上品] 本地展示价批量已应用');
+    }
+
+    // 5b: 库存批量设为99
+    const stockClicked = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return null;
+      const cells = editor.querySelectorAll('.pro-virtual-table__header-cell');
+      for (const c of cells) {
+        const t = (c.textContent || '').trim();
+        if (t.startsWith('库存') && !t.includes('总库存')) {
+          const btn = c.querySelector('button');
+          if (btn) { btn.click(); return true; }
+        }
+      }
+      return null;
+    });
+    if (stockClicked) {
+      await sleep(2000);
+      await page.screenshot({ path: 'debug-listing-step5-stock-popup.png' }).catch(() => {});
+
+      // 在弹窗中填99并确定
+      await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
+          if (!title.includes('库存') && !title.includes('批量修改')) continue;
+
+          // 找到输入框填99
+          const inputs = d.querySelectorAll('input.jx-input__inner, input.el-input__inner');
+          for (const inp of inputs) {
+            if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              setter.call(inp, '99');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              break;
+            }
+          }
+
+          // 点确定
+          for (const b of d.querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+          }
+        }
+      });
+      await sleep(2000);
+      console.log('[上品] 库存已设为99');
+    }
+
+    await page.screenshot({ path: 'debug-listing-step5.png' }).catch(() => {});
+
+    // ============ 步骤6：产品图片Tab（跳过logo消除，第二期） ============
+    progress(5, '检查产品图片...(logo消除待第二期)');
+    console.log('[上品] 步骤6: 产品图片（跳过logo消除）');
+
+    // ============ 步骤7：物流信息Tab ============
+    progress(6, '设置物流信息...');
+    console.log('[上品] 步骤7: 物流信息');
+
+    await clickTab(page, '物流信息');
+
+    const specs = getSpecsByTitle(productTitle);
+    console.log('[上品] 品类规格:', JSON.stringify(specs));
+
+    // 设置包裹重量、单位、尺寸
+    await page.evaluate((sp) => {
+      const fis = document.querySelectorAll('.jx-form-item');
+      for (const fi of fis) {
+        const label = fi.querySelector('.jx-form-item__label, label');
+        if (!label) continue;
+        const lt = (label.textContent || '').trim();
+
+        if (lt.includes('包裹重量')) {
+          const inp = fi.querySelector('input.jx-input__inner');
+          if (inp) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(inp, String(sp.weight));
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          // 点击单位下拉选G
+          const select = fi.querySelector('.jx-select');
+          if (select) {
+            const trigger = select.querySelector('.jx-select__trigger, .jx-input') || select;
+            trigger.click();
+          }
+        }
+
+        if (lt.includes('包裹尺寸')) {
+          const inputs = fi.querySelectorAll('input.jx-input__inner');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          if (inputs[0]) { setter.call(inputs[0], String(sp.length)); inputs[0].dispatchEvent(new Event('input', { bubbles: true })); }
+          if (inputs[1]) { setter.call(inputs[1], String(sp.width)); inputs[1].dispatchEvent(new Event('input', { bubbles: true })); }
+          if (inputs[2]) { setter.call(inputs[2], String(sp.height)); inputs[2].dispatchEvent(new Event('input', { bubbles: true })); }
+        }
+      }
+    }, specs);
+    await sleep(1000);
+
+    // 选G单位
+    await page.evaluate(() => {
+      const items = document.querySelectorAll('.jx-select-dropdown__item');
+      for (const it of items) {
+        if ((it.textContent || '').trim() === 'G' && it.offsetParent !== null) {
+          it.click(); return;
+        }
+      }
+    });
+    await sleep(500);
+    // 关闭下拉
+    await page.keyboard.press('Escape').catch(() => {});
+    await sleep(500);
+
+    await page.screenshot({ path: 'debug-listing-step7.png' }).catch(() => {});
+
+    // ============ 步骤8：多国家售卖Tab ============
+    progress(7, '设置多国家售卖...');
+    console.log('[上品] 步骤8: 多国家售卖');
+
+    await clickTab(page, '多国家售卖');
+
+    // 找到店铺表格中的编辑按钮，点击设库存
+    const countryEditCount = await page.evaluate(() => {
+      const table = document.querySelector('.collect-box-editor .jx-table');
+      if (!table) return 0;
+      const rows = table.querySelectorAll('.jx-table__row');
+      let count = 0;
+      for (const row of rows) {
+        // 开启开关
+        const sw = row.querySelector('.jx-switch:not(.is-checked)');
+        if (sw) sw.click();
+        count++;
+      }
+      return count;
+    });
+    console.log('[上品] 国家数量:', countryEditCount);
+    await sleep(1000);
+
+    // 逐个国家点编辑设库存
+    for (let i = 0; i < countryEditCount; i++) {
+      await page.evaluate((idx) => {
+        const table = document.querySelector('.collect-box-editor .jx-table');
+        if (!table) return;
+        const rows = table.querySelectorAll('.jx-table__row');
+        if (idx < rows.length) {
+          const btn = rows[idx].querySelector('button');
+          if (btn && (btn.textContent || '').trim() === '编辑') btn.click();
+        }
+      }, i);
+      await sleep(3000);
+
+      // 在弹窗中保存修改
+      await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          if (!(d.textContent || '').includes('批量产品编辑')) continue;
+          for (const b of d.querySelectorAll('button')) {
+            if ((b.textContent || '').trim() === '保存修改') { b.click(); return; }
+          }
+        }
+      });
+      await sleep(2000);
+
+      // 关闭提示
+      await closeAllDialogs(page);
+      await sleep(500);
+    }
+
+    await page.screenshot({ path: 'debug-listing-step8.png' }).catch(() => {});
+
+    // ============ 步骤9：保存并同步到其他店铺 ============
+    progress(8, '保存并同步到其他店铺...');
+    console.log('[上品] 步骤9: 保存并同步');
+
+    await page.evaluate(() => {
+      for (const b of document.querySelectorAll('button')) {
+        if ((b.textContent || '').trim().includes('保存并同步到其他店铺') && b.offsetParent !== null) {
+          b.click(); return;
+        }
+      }
+    });
+    await sleep(3000);
+
+    // 截图同步弹窗
+    await page.screenshot({ path: 'debug-listing-step9-sync-popup.png' }).catch(() => {});
+
+    // 全选 + 确定（如果有弹窗）
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"]')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if (!(d.textContent || '').includes('同步')) continue;
+        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox')) {
+          if ((cb.textContent || '').includes('全选') && !cb.classList.contains('is-checked')) cb.click();
+        }
+        for (const b of d.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+        }
+      }
+    });
+    await sleep(3000);
+    await closeAllDialogs(page);
+
+    await page.screenshot({ path: 'debug-listing-step9.png' }).catch(() => {});
+
+    // ============ 步骤10：切换其他店铺设多国家售卖 ============
+    progress(9, '设置其他店铺...');
+    console.log('[上品] 步骤10: 其他店铺');
+
+    // 先切到店铺模式
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('button, a, span, div')) {
+        if ((el.textContent || '').trim() === '店铺模式' && el.offsetParent !== null) { el.click(); return; }
+      }
+    });
+    await sleep(2000);
+
+    // 获取所有店铺
+    const shopCount = await page.evaluate(() => {
+      const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
+      return items.length;
+    });
+
+    for (let si = 0; si < shopCount; si++) {
+      const isActive = await page.evaluate((idx) => {
+        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
+        if (idx >= items.length) return true;
+        return items[idx].classList.contains('is-active');
+      }, si);
+      if (isActive) continue;
+
+      // 切换到该店铺
+      await page.evaluate((idx) => {
+        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
+        if (idx < items.length) items[idx].click();
+      }, si);
+      await sleep(2000);
+
+      // 切到多国家售卖Tab，开启开关
+      await clickTab(page, '多国家售卖');
+      await page.evaluate(() => {
+        const table = document.querySelector('.collect-box-editor .jx-table');
+        if (!table) return;
+        for (const sw of table.querySelectorAll('.jx-switch:not(.is-checked)')) {
+          sw.click();
+        }
+      });
+      await sleep(1000);
+
+      // 保存修改
+      await page.evaluate(() => {
+        const footer = document.querySelector('.collect-box-editor-footer');
+        if (!footer) return;
+        for (const b of footer.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '保存修改') { b.click(); return; }
+        }
+      });
+      await sleep(2000);
+      await closeAllDialogs(page);
+    }
+
+    // 切回合并编辑
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('button, a, span, div')) {
+        if ((el.textContent || '').trim() === '合并编辑' && el.offsetParent !== null) { el.click(); return; }
+      }
+    });
+    await sleep(1500);
+
+    await page.screenshot({ path: 'debug-listing-step10.png' }).catch(() => {});
+
+    // ============ 步骤11：关闭编辑面板 ============
+    progress(10, '关闭编辑面板...');
+    console.log('[上品] 步骤11: 关闭编辑面板');
+
+    await page.evaluate(() => {
+      for (const b of document.querySelectorAll('button')) {
+        const t = (b.textContent || '').trim();
+        if (t === '取消' && b.offsetParent !== null && !b.closest('[role="dialog"]') && !b.closest('.el-dialog') && !b.closest('.el-message-box')) {
+          b.click(); return;
+        }
+      }
+    });
+    await sleep(2000);
+
+    // ============ 步骤12：批量发布 ============
+    progress(11, '发布商品...');
+    console.log('[上品] 步骤12: 批量发布');
+
+    // 确保商品选中
+    await page.evaluate((idx) => {
+      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
+      if (idx >= rows.length) return;
+      const cb = rows[idx].querySelector('label.jx-checkbox, .jx-checkbox');
+      if (cb && !cb.classList.contains('is-checked')) cb.click();
+    }, productIndex);
+    await sleep(500);
+
+    // 点批量发布
+    await page.evaluate(() => {
+      const bar = document.querySelector('.sticky-operate-box, .collect-box-batch-operate-group-v2');
+      if (!bar) return;
+      for (const b of bar.querySelectorAll('button')) {
+        if ((b.textContent || '').trim() === '批量发布') { b.click(); return; }
+      }
+    });
+    await sleep(3000);
+
+    await page.screenshot({ path: 'debug-listing-step12-publish.png' }).catch(() => {});
+
+    // 点"提交发布"
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"]')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        for (const b of d.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() === '提交发布') { b.click(); return; }
+        }
+      }
+    });
+    await sleep(5000);
+
+    await page.screenshot({ path: 'debug-listing-step12-result.png' }).catch(() => {});
+
+    // 关闭结果弹窗
+    await closeAllDialogs(page);
+
+    // 取消选中
+    await page.evaluate((idx) => {
+      const rows = document.querySelectorAll('.pro-virtual-scroll__row, .pro-virtual-table__row');
+      if (idx >= rows.length) return;
+      const cb = rows[idx].querySelector('label.jx-checkbox.is-checked, .jx-checkbox.is-checked');
+      if (cb) cb.click();
+    }, productIndex);
+    await sleep(500);
+
+    progressManager.setProgress('listing', 12, 'done', '上品完成');
+    console.log('[上品] 全部完成');
+    return { success: true, message: '上品完成' };
+
+  } catch (error) {
+    console.error('[上品] 失败:', error.message);
+    await page.screenshot({ path: 'debug-listing-error.png' }).catch(() => {});
+    progressManager.setProgress('listing', 0, 'error', '上品失败: ' + error.message);
+    return { success: false, message: error.message };
+  }
+}
+
+module.exports = { listOneProduct, getSpecsByTitle, cleanShopNameFromText, CATEGORY_SPECS };

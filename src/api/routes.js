@@ -26,6 +26,7 @@ const browserManager = require('../platforms/alibaba1688/browserManager');
 const miaoshouBrowser = require('../platforms/miaoshou/browserManager');
 const miaoshouHot = require('../platforms/miaoshou/hotProducts');
 const miaoshouSimilar = require('../platforms/miaoshou/findSimilar');
+const miaoshouListing = require('../platforms/miaoshou/listing');
 const progressManager = require('../shared/progressManager');
 const { normalize1688Product, normalizeMiaoshouProduct } = require('../shared/productSchema');
 const { filterProducts, calculateCombinedScore } = require('../ai/filter');
@@ -89,6 +90,259 @@ router.post('/miaoshou/launch', async (req, res) => {
 // 妙手浏览器状态
 router.get('/miaoshou/status', (req, res) => {
   res.json(miaoshouBrowser.getStatus());
+});
+
+// 临时：侦察上品流程DOM结构
+router.get('/recon/listing', async (req, res) => {
+  const logs = [];
+  const log = (...args) => { const line = args.join(' '); console.log(line); logs.push(line); };
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const allPages = ctx.pages().filter(p => !p.isClosed());
+    let page = allPages.find(p => p.url().includes('91miaoshou')) || allPages[0];
+    if (!page) page = await ctx.newPage();
+
+    const SDIR = path.join(__dirname, '../../');
+    const shot = async (pg, name, opts={}) => { await pg.screenshot({ path: path.join(SDIR, name), ...opts }); log('📸 ' + name); };
+
+    // === 步骤0：悬停"产品"菜单，收集所有子链接 ===
+    log('\n===== 步骤0：探索产品菜单 =====');
+    await page.goto('https://erp.91miaoshou.com/welcome', { timeout: 20000, waitUntil: 'domcontentloaded' }).catch(()=>{});
+    await page.waitForTimeout(2000);
+
+    const goodsNav = await page.$('li#goods');
+    if (goodsNav) {
+      await goodsNav.hover();
+      await page.waitForTimeout(2000);
+      await shot(page, 'debug-listing-step0-products-menu.png');
+      // 获取所有可见链接（包括弹出的下拉菜单）
+      const allVisLinks = await page.evaluate(() => {
+        return Array.from(document.querySelectorAll('a[href]'))
+          .filter(a => a.offsetParent !== null)
+          .map(a => ({ text: (a.textContent||'').trim().slice(0,60), href: a.href||'' }))
+          .filter(a => a.text);
+      });
+      log('"产品"悬停后所有可见链接:');
+      allVisLinks.forEach((s,i) => log(`  [${i}] "${s.text}" → ${s.href}`));
+    }
+
+    // === 步骤1：导航到TK采集箱（TikTok上品流程入口） ===
+    log('\n===== 步骤1：导航到TK采集箱 =====');
+    await page.goto('https://erp.91miaoshou.com/tiktok/collect_box/items', {
+      timeout: 30000, waitUntil: 'networkidle'
+    }).catch(()=>{});
+    await page.waitForTimeout(5000);
+    // 等待虚拟表格渲染
+    await page.waitForSelector('.pro-virtual-table, .vue-recycle-scroller', { timeout: 15000 }).catch(()=>{});
+    await page.waitForTimeout(3000);
+
+    log('当前URL:', page.url());
+    await shot(page, 'debug-listing-step1-collection.png');
+
+    // 打印页面文字内容找线索
+    const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 3000));
+    log('\n--- 页面文字(前3000字) ---');
+    log(bodyText);
+
+    // 打印所有可见按钮和链接
+    log('\n--- 可见按钮 ---');
+    const btns = await page.$$('button');
+    for (const b of btns) {
+      const vis = await b.isVisible().catch(()=>false);
+      if (!vis) continue;
+      const txt = await b.evaluate(el => (el.textContent||'').trim().slice(0,60));
+      const cls = await b.evaluate(el => el.className?.toString().slice(0,80)||'');
+      if (txt) log(`  "${txt}" class="${cls}"`);
+    }
+
+    log('\n--- 可见链接 ---');
+    const aLinks = await page.$$('a[href]');
+    for (const a of aLinks) {
+      const vis = await a.isVisible().catch(()=>false);
+      if (!vis) continue;
+      const txt = await a.evaluate(el => (el.textContent||'').trim().slice(0,60));
+      const href = await a.evaluate(el => el.href);
+      if (txt) log(`  "${txt}" → ${href}`);
+    }
+
+    // 查找表格/列表
+    const hasTable = await page.$('.jx-table, .el-table, table, [class*="table"], [class*="list"]');
+    log('\n有表格/列表:', !!hasTable);
+
+    // 查找编辑按钮
+    let editBtn = null;
+    const allVisBtns = await page.$$('button, a');
+    for (const el of allVisBtns) {
+      const vis = await el.isVisible().catch(()=>false);
+      if (!vis) continue;
+      const txt = await el.evaluate(e => (e.textContent||'').trim());
+      if (txt === '编辑' || txt.includes('编辑商品')) { editBtn = el; break; }
+    }
+    log('找到编辑按钮:', !!editBtn);
+
+    // 查找复选框
+    const checkboxes = await page.$$('.jx-checkbox, .el-checkbox, input[type="checkbox"]');
+    log('复选框数量:', checkboxes.length);
+
+    // 如果没找到编辑按钮，打印整个DOM的class结构
+    if (!editBtn) {
+      log('\n--- 顶层DOM class结构 ---');
+      const domTree = await page.evaluate(() => {
+        function walk(el, depth=0, maxDepth=5) {
+          if (depth > maxDepth) return '';
+          const tag = el.tagName?.toLowerCase();
+          if (!tag || ['script','style','link','meta'].includes(tag)) return '';
+          const cls = el.className?.toString().slice(0,60)||'';
+          const id = el.id ? '#'+el.id : '';
+          const kids = Array.from(el.children||[]);
+          let r = '  '.repeat(depth) + `<${tag}${id}${cls?' .'+cls.split(' ')[0]:''}> (${kids.length})\n`;
+          for (const c of kids.slice(0,8)) r += walk(c, depth+1, maxDepth);
+          if (kids.length > 8) r += '  '.repeat(depth+1) + `... +${kids.length-8} more\n`;
+          return r;
+        }
+        return walk(document.body, 0, 5);
+      });
+      log(domTree.slice(0, 4000));
+
+      log('\n⚠️ 未找到编辑按钮，需要进一步导航。');
+      res.json({ success: true, logs, needsManualNav: true });
+      return;
+    }
+
+    // === 步骤2：点击编辑进入编辑页 ===
+    log('\n===== 步骤2：进入编辑页 =====');
+    const pgBefore = ctx.pages().length;
+    await editBtn.click();
+    await page.waitForTimeout(5000);
+
+    const pgAfter = ctx.pages().filter(p => !p.isClosed());
+    let editPage = page;
+    if (pgAfter.length > pgBefore) {
+      editPage = pgAfter[pgAfter.length - 1];
+      log('编辑在新标签打开:', editPage.url());
+    } else {
+      log('编辑在当前页面:', editPage.url());
+    }
+    await editPage.waitForTimeout(2000);
+    await shot(editPage, 'debug-listing-step2-edit-full.png', { fullPage: true });
+
+    // 编辑页所有标签/板块
+    log('\n--- 编辑页板块标签 ---');
+    const labels = await editPage.evaluate(() => {
+      const els = document.querySelectorAll('h1,h2,h3,h4,label,.el-form-item__label,.jx-form-item__label,[class*="title"],[class*="label"]');
+      return Array.from(els).slice(0,80).map(e => ({ tag: e.tagName.toLowerCase(), cls: e.className?.toString().slice(0,50)||'', text: (e.textContent||'').trim().slice(0,80) }));
+    });
+    labels.forEach((l,i) => log(`  [${i}] <${l.tag} .${l.cls.split(' ')[0]}> "${l.text}"`));
+
+    // 所有 input/textarea
+    log('\n--- 所有input/textarea ---');
+    const allInputs = await editPage.evaluate(() => {
+      return Array.from(document.querySelectorAll('input,textarea')).slice(0,50).map(inp => {
+        const p = inp.closest('.el-form-item,.jx-form-item,.form-item');
+        const label = p ? (p.querySelector('label,.el-form-item__label,.jx-form-item__label')?.textContent||'').trim().slice(0,40) : '';
+        return { tag: inp.tagName.toLowerCase(), type: inp.type||'', placeholder: inp.placeholder||'', value: (inp.value||'').slice(0,80), label, cls: inp.className?.toString().slice(0,60)||'' };
+      });
+    });
+    allInputs.forEach((inp,i) => log(`  [${i}] <${inp.tag}> type="${inp.type}" label="${inp.label}" placeholder="${inp.placeholder}" value="${inp.value}"`));
+
+    // 逐区域截图
+    const areas = [
+      { name: 'step3-title', keywords: ['产品名称','产品标题','标题'] },
+      { name: 'step4-sku', keywords: ['销售属性','规格','SKU','颜色','尺寸'] },
+      { name: 'step5-pricing', keywords: ['sku列表','SKU列表','展示价','售价','价格'] },
+      { name: 'step6-images', keywords: ['产品图片','商品图片','主图'] },
+      { name: 'step7-logistics', keywords: ['物流信息','包裹重量','物流'] },
+      { name: 'step8-countries', keywords: ['多国家','国家售卖'] },
+    ];
+
+    for (const area of areas) {
+      log(`\n===== ${area.name} =====`);
+      const found = await editPage.evaluate((kws) => kws.filter(k => document.body.innerText.includes(k)), area.keywords);
+      log('关键字:', found.join(', ') || '未找到');
+      // 尝试滚动到该区域
+      for (const kw of area.keywords) {
+        const el = await editPage.$(`:text("${kw}")`).catch(()=>null);
+        if (el) { await el.scrollIntoViewIfNeeded().catch(()=>{}); await editPage.waitForTimeout(500); break; }
+      }
+      await shot(editPage, `debug-listing-${area.name}.png`);
+    }
+
+    // 底部按钮
+    log('\n===== step9-bottom =====');
+    await editPage.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await editPage.waitForTimeout(1000);
+    const bottomBtns2 = await editPage.evaluate(() => {
+      return Array.from(document.querySelectorAll('button')).filter(b => b.offsetParent!==null && (b.textContent||'').trim())
+        .slice(-20).map(b => ({ cls: b.className?.toString().slice(0,80)||'', text: (b.textContent||'').trim().slice(0,60), disabled: b.disabled }));
+    });
+    bottomBtns2.forEach((b,i) => log(`  [${i}] "${b.text}" cls="${b.cls}" disabled=${b.disabled}`));
+    await shot(editPage, 'debug-listing-step9-bottom.png');
+
+    // 店铺选择
+    log('\n===== step10-shops =====');
+    await editPage.evaluate(() => window.scrollTo(0, 0));
+    await editPage.waitForTimeout(500);
+    const shopInfo2 = await editPage.evaluate(() => {
+      const text = document.body.innerText;
+      return ['店铺','选择店铺','shop','店铺模式'].filter(k => text.toLowerCase().includes(k));
+    });
+    log('店铺关键字:', shopInfo2.join(', '));
+    await shot(editPage, 'debug-listing-step10-shops.png');
+
+    // 开关控件
+    log('\n--- 开关控件 ---');
+    const switchInfo = await editPage.evaluate(() => {
+      const sws = document.querySelectorAll('.el-switch,.jx-switch,[class*="switch"]');
+      return Array.from(sws).slice(0,15).map(sw => {
+        const p = sw.closest('.el-form-item,.jx-form-item,div');
+        return { cls: sw.className?.toString().slice(0,60)||'', checked: sw.classList?.contains('is-checked')||false, label: p?(p.textContent||'').trim().slice(0,60):'' };
+      });
+    });
+    switchInfo.forEach((s,i) => log(`  [${i}] cls="${s.cls}" checked=${s.checked} label="${s.label}"`));
+
+    // 消除水印按钮
+    log('\n--- 消除水印 ---');
+    const wmBtns = await editPage.$$('button:has-text("消除水印"), button:has-text("水印")');
+    log('消除水印按钮数量:', wmBtns.length);
+    for (const wb of wmBtns) {
+      const t = await wb.evaluate(el => (el.textContent||'').trim().slice(0,40));
+      const c = await wb.evaluate(el => el.className?.toString().slice(0,60)||'');
+      log(`  "${t}" cls="${c}"`);
+    }
+
+    // 批量按钮
+    log('\n--- 批量按钮 ---');
+    const batchBtns = await editPage.$$('button:has-text("批量")');
+    for (const bb of batchBtns) {
+      const t = await bb.evaluate(el => (el.textContent||'').trim().slice(0,40));
+      const c = await bb.evaluate(el => el.className?.toString().slice(0,60)||'');
+      log(`  "${t}" cls="${c}"`);
+    }
+
+    // 图片信息
+    log('\n--- 产品图片 ---');
+    const imgData = await editPage.evaluate(() => {
+      const imgs = document.querySelectorAll('img');
+      const prodImgs = [];
+      imgs.forEach(img => {
+        const src = img.src||'';
+        if (src.includes('http') && (src.includes('alicdn')||src.includes('miaoshou')||src.includes('oss')||src.includes('tiktok'))) {
+          const par = img.closest('[class*="img"],[class*="image"],[class*="upload"]');
+          prodImgs.push({ src: src.slice(0,120), w: img.width, h: img.height, cls: img.className?.toString().slice(0,40)||'', parCls: par?.className?.toString().slice(0,40)||'' });
+        }
+      });
+      return { total: imgs.length, products: prodImgs.slice(0,15) };
+    });
+    log(`总图片: ${imgData.total}, 产品图: ${imgData.products.length}`);
+    imgData.products.forEach((img,i) => log(`  [${i}] ${img.w}x${img.h} cls="${img.cls}" parent="${img.parCls}" src="${img.src}"`));
+
+    log('\n✅ 侦察完成！');
+    res.json({ success: true, logs });
+  } catch (err) {
+    log('❌ 错误:', err.message);
+    res.status(500).json({ error: err.message, logs });
+  }
 });
 
 // 保存热销榜页面引用，供找同款复用
@@ -1036,6 +1290,54 @@ router.get('/local-image/:productId', (req, res) => {
     res.sendFile(imgPath);
   } else {
     res.sendFile(path.join(__dirname, '../../public/images/placeholder.svg'));
+  }
+});
+
+// ===== 妙手上品 API =====
+
+// 上品进度
+router.get('/listing/progress', (req, res) => {
+  res.json(progressManager.getProgress('listing'));
+});
+
+// 导航到TK采集箱
+router.post('/miaoshou/navigate-to-collection', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ success: false, message: '妙手浏览器未连接，请先启动' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    let page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) page = await ctx.newPage();
+    await page.goto('https://erp.91miaoshou.com/tiktok/collect_box/items', { timeout: 30000, waitUntil: 'domcontentloaded' }).catch(() => {});
+    res.json({ success: true, message: '已导航到TK采集箱' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 单个商品上品
+router.post('/miaoshou/list-product', async (req, res) => {
+  try {
+    const { productIndex = 0 } = req.body;
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ success: false, message: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    let page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
+
+    // 异步执行，先返回响应
+    res.json({ success: true, message: '上品任务已启动' });
+
+    // 后台执行上品流程
+    miaoshouListing.listOneProduct(page, productIndex).then(result => {
+      console.log('[上品API] 完成:', result.message);
+    }).catch(err => {
+      console.error('[上品API] 出错:', err.message);
+      progressManager.setProgress('listing', 0, 'error', err.message);
+    });
+  } catch (err) {
+    logger.error('上品启动失败', err);
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 

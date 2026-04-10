@@ -1440,6 +1440,8 @@ async function handleReviewAction(productId, action) {
 // ===================================================
 let listingItems = [];
 let listingInProgress = false;
+let miaoshouListingActive = false;
+let miaoshouListingTimer = null;
 
 async function renderListing(container) {
   container.innerHTML = '<div class="loading-overlay"><div class="spinner"></div>\u52A0\u8F7D\u4E0A\u54C1\u961F\u5217...</div>';
@@ -1452,9 +1454,135 @@ async function renderListing(container) {
   }
 }
 
+function renderMiaoshouListingPanel() {
+  const steps = [
+    '\u2460 \u9009\u62E9\u5E97\u94FA...',
+    '\u2461 \u6253\u5F00\u7F16\u8F91\u9762\u677F...',
+    '\u2462 \u6E05\u7406\u6807\u9898\u548C\u63CF\u8FF0...',
+    '\u2463 \u8BBE\u7F6E\u5B9A\u4EF7\u548C\u5E93\u5B58...',
+    '\u2464 \u68C0\u67E5\u4EA7\u54C1\u56FE\u7247...',
+    '\u2465 \u8BBE\u7F6E\u7269\u6D41\u4FE1\u606F...',
+    '\u2466 \u8BBE\u7F6E\u591A\u56FD\u5BB6\u552E\u5356...',
+    '\u2467 \u4FDD\u5B58\u5E76\u540C\u6B65\u5230\u5176\u4ED6\u5E97\u94FA...',
+    '\u2468 \u8BBE\u7F6E\u5176\u4ED6\u5E97\u94FA...',
+    '\u2469 \u5173\u95ED\u7F16\u8F91\u9762\u677F...',
+    '\u246A \u53D1\u5E03\u5546\u54C1...',
+    '\u246B \u4E0A\u54C1\u5B8C\u6210\uFF01'
+  ];
+  return `
+    <div class="panel" style="margin-bottom:20px">
+      <div class="panel-header"><h3>\u{1F6E0}\uFE0F \u5999\u624B\u4E0A\u54C1</h3></div>
+      <div style="padding:16px">
+        <p style="color:var(--text-secondary);margin-bottom:12px">\u5728\u5999\u624B\u91C7\u96C6\u7BB1\u4E2D\u81EA\u52A8\u5B8C\u6210\u5546\u54C1\u4E0A\u54C1\u6D41\u7A0B\uFF08\u9009\u5E97\u94FA\u2192\u8BBE\u7F6E\u2192\u53D1\u5E03\uFF09</p>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" id="btn-ms-nav" ${miaoshouListingActive ? 'disabled' : ''}>
+            \u{1F4C2} \u6253\u5F00\u5999\u624B\u91C7\u96C6\u7BB1
+          </button>
+          <div style="display:flex;align-items:center;gap:4px">
+            <label style="font-size:13px;color:var(--text-secondary)">\u5546\u54C1\u884C\u53F7:</label>
+            <input type="number" id="ms-product-index" value="0" min="0" max="50" style="width:60px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px" ${miaoshouListingActive ? 'disabled' : ''}>
+          </div>
+          <button class="btn btn-sm" id="btn-ms-start" style="background:var(--accent-green);color:#fff" ${miaoshouListingActive ? 'disabled' : ''}>
+            ${miaoshouListingActive ? '\u4E0A\u54C1\u4E2D...' : '\u{1F680} \u5F00\u59CB\u4E0A\u54C1'}
+          </button>
+        </div>
+        <div id="ms-listing-progress" style="margin-top:12px;display:none">
+          <div style="font-size:13px;color:var(--text-secondary);margin-bottom:8px">\u4E0A\u54C1\u8FDB\u5EA6:</div>
+          ${steps.map((s, i) => `<div class="ms-step" id="ms-step-${i + 1}" style="padding:3px 0;font-size:13px;color:var(--text-muted)">${s}</div>`).join('')}
+          <div id="ms-listing-result" style="margin-top:8px;display:none"></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function bindMiaoshouListingEvents() {
+  const navBtn = document.getElementById('btn-ms-nav');
+  const startBtn = document.getElementById('btn-ms-start');
+  if (navBtn) {
+    navBtn.addEventListener('click', async () => {
+      navBtn.disabled = true;
+      navBtn.textContent = '\u5BFC\u822A\u4E2D...';
+      try {
+        const r = await apiRequest('/miaoshou/navigate-to-collection', { method: 'POST' });
+        showToast(r.message || '\u5DF2\u6253\u5F00\u91C7\u96C6\u7BB1');
+      } catch (e) { showToast(e.message, 'error'); }
+      navBtn.disabled = false;
+      navBtn.textContent = '\u{1F4C2} \u6253\u5F00\u5999\u624B\u91C7\u96C6\u7BB1';
+    });
+  }
+  if (startBtn) {
+    startBtn.addEventListener('click', async () => {
+      const idx = parseInt(document.getElementById('ms-product-index')?.value || '0');
+      if (miaoshouListingActive) return;
+      miaoshouListingActive = true;
+      startBtn.disabled = true;
+      startBtn.textContent = '\u4E0A\u54C1\u4E2D...';
+      document.getElementById('ms-listing-progress').style.display = 'block';
+      document.getElementById('ms-listing-result').style.display = 'none';
+      // 重置步骤样式
+      for (let i = 1; i <= 12; i++) {
+        const el = document.getElementById('ms-step-' + i);
+        if (el) { el.style.color = 'var(--text-muted)'; el.style.fontWeight = 'normal'; }
+      }
+      try {
+        await apiRequest('/miaoshou/list-product', { method: 'POST', body: JSON.stringify({ productIndex: idx }) });
+        // 开始轮询进度
+        pollMiaoshouListingProgress();
+      } catch (e) {
+        showToast('\u4E0A\u54C1\u542F\u52A8\u5931\u8D25: ' + e.message, 'error');
+        miaoshouListingActive = false;
+        startBtn.disabled = false;
+        startBtn.textContent = '\u{1F680} \u5F00\u59CB\u4E0A\u54C1';
+      }
+    });
+  }
+}
+
+function pollMiaoshouListingProgress() {
+  if (miaoshouListingTimer) clearInterval(miaoshouListingTimer);
+  miaoshouListingTimer = setInterval(async () => {
+    try {
+      const p = await apiRequest('/listing/progress');
+      // 高亮当前步骤
+      for (let i = 1; i <= 12; i++) {
+        const el = document.getElementById('ms-step-' + i);
+        if (!el) continue;
+        if (i < p.step) {
+          el.style.color = 'var(--accent-green)';
+          el.style.fontWeight = 'normal';
+        } else if (i === p.step) {
+          el.style.color = p.status === 'error' ? 'var(--accent-red)' : 'var(--accent-blue)';
+          el.style.fontWeight = 'bold';
+        } else {
+          el.style.color = 'var(--text-muted)';
+          el.style.fontWeight = 'normal';
+        }
+      }
+      if (p.status === 'done' || p.status === 'error') {
+        clearInterval(miaoshouListingTimer);
+        miaoshouListingTimer = null;
+        miaoshouListingActive = false;
+        const startBtn = document.getElementById('btn-ms-start');
+        if (startBtn) { startBtn.disabled = false; startBtn.textContent = '\u{1F680} \u5F00\u59CB\u4E0A\u54C1'; }
+        const resultEl = document.getElementById('ms-listing-result');
+        if (resultEl) {
+          resultEl.style.display = 'block';
+          if (p.status === 'done') {
+            resultEl.innerHTML = '<div style="color:var(--accent-green);font-weight:bold">\u2705 \u5546\u54C1\u5DF2\u4E0A\u54C1\u53D1\u5E03</div>';
+          } else {
+            resultEl.innerHTML = '<div style="color:var(--accent-red);font-weight:bold">\u274C ' + (p.message || '\u4E0A\u54C1\u5931\u8D25') + '</div>';
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }, 2000);
+}
+
 function renderListingContent(container) {
+  const msPanel = renderMiaoshouListingPanel();
+
   if (listingItems.length === 0) {
-    container.innerHTML = `
+    container.innerHTML = msPanel + `
       <div class="panel">
         <div class="panel-header"><h3>\u4E0A\u54C1\u961F\u5217</h3></div>
         <div class="empty-state">
@@ -1463,6 +1591,7 @@ function renderListingContent(container) {
           <button class="btn btn-primary" style="margin-top:16px" onclick="switchTab('review')">\u53BB\u5BA1\u6838</button>
         </div>
       </div>`;
+    bindMiaoshouListingEvents();
     return;
   }
 
@@ -1471,7 +1600,7 @@ function renderListingContent(container) {
   const listedCount = listingItems.filter(i => i.status === 'listed').length;
   const total = listingItems.length;
 
-  let html = '';
+  let html = msPanel;
 
   // Header stats
   html += `
@@ -1513,6 +1642,9 @@ function renderListingContent(container) {
   html += `<div id="listing-list">${listingItems.map(renderListingCard).join('')}</div>`;
 
   container.innerHTML = html;
+
+  // Bind miaoshou listing events
+  bindMiaoshouListingEvents();
 
   // Bind start button
   const startBtn = document.getElementById('btn-listing-start');
