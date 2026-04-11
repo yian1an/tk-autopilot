@@ -702,42 +702,149 @@ async function listOneProduct(page, productIndex) {
     // 验证弹窗打开
     await assertDialogOpen(page, '店铺', '步骤1-选择店铺弹窗');
 
-    // ---- 1.3 弹窗中点全选 ----
+    // ---- 1.3 弹窗中选中所有店铺 ----
+    // 妙手的"选择店铺"弹窗不使用传统checkbox，而是可点击的店铺卡片
+    // 需要找到所有店铺卡片并逐个点击
     await page.screenshot({ path: 'debug-listing-step1-2-dialog.png' }).catch(() => {});
-    const selectAllClicked = await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
-        if (getComputedStyle(d).display === 'none') continue;
-        if (!(d.textContent || '').includes('店铺')) continue;
-        if (d.querySelector('.jx-tree')) continue; // 排除其他编辑面板
-        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox, label')) {
-          const t = (cb.textContent || '').trim();
-          if ((t.includes('全选') || t.includes('选择所有') || t.includes('全部')) && t.length < 20) {
-            if (!cb.classList.contains('is-checked')) cb.click();
-            return { clicked: true, text: t.slice(0, 20), alreadyChecked: cb.classList.contains('is-checked') };
-          }
-        }
-        return { error: 'no-select-all-checkbox' };
-      }
-      return { error: 'no-dialog' };
-    });
-    console.log('[上品] 1.3 全选:', JSON.stringify(selectAllClicked));
-    if (selectAllClicked.error) throw new Error('步骤1-全选checkbox未找到: ' + selectAllClicked.error);
-    await sleep(800);
 
-    // 验证至少有一个店铺被选中
-    const shopSelectedCount = await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+    // 先探测弹窗中可点击的店铺元素
+    const shopItems = await page.evaluate(() => {
+      // 找选择店铺弹窗
+      let shopDialog = null;
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog, .jx-overlay-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
-        if (!(d.textContent || '').includes('店铺')) continue;
+        const text = (d.textContent || '').trim();
+        if (!text.includes('选择店铺') && !text.includes('店铺名称')) continue;
         if (d.querySelector('.jx-tree')) continue;
-        return d.querySelectorAll('.jx-checkbox.is-checked, .el-checkbox.is-checked').length;
+        if (d.querySelector('.collect-box-editor')) continue; // 排除主编辑面板
+        const rect = d.getBoundingClientRect();
+        // 店铺选择弹窗通常居中且不超过全屏
+        if (rect.width > 1300 || rect.height > 800) continue;
+        shopDialog = d;
+        break;
       }
-      return 0;
+      if (!shopDialog) return { error: 'no-shop-dialog' };
+
+      // 尝试多种选择器找店铺卡片
+      const selectors = [
+        '.shop-item-card',
+        '.shop-card',
+        '[class*="shop-item"]:not(.shop-item-dot)',
+        '[class*="shop-card"]',
+        '[class*="store-item"]',
+        '[class*="store-card"]'
+      ];
+      for (const sel of selectors) {
+        const els = shopDialog.querySelectorAll(sel);
+        if (els.length >= 2) {
+          const items = Array.from(els).map((el, i) => {
+            const r = el.getBoundingClientRect();
+            return {
+              i,
+              text: (el.textContent || '').trim().slice(0, 30),
+              cls: el.className?.toString().slice(0, 80) || '',
+              x: Math.round(r.x + r.width / 2),
+              y: Math.round(r.y + r.height / 2),
+              visible: r.y > 0 && r.width > 10,
+              selected: el.classList.contains('is-selected') || el.classList.contains('active') || el.classList.contains('is-checked')
+            };
+          }).filter(it => it.visible);
+          if (items.length >= 2) return { selector: sel, items };
+        }
+      }
+
+      // 兜底：找body里所有可见的、看起来像店铺卡片的元素
+      // 店铺名关键词：Eaaasy Beauty, Glitz Pooop, DazzleNookkk, SweetDew Jewelry
+      const candidates = [];
+      for (const el of shopDialog.querySelectorAll('div, span, li, button, a')) {
+        const text = (el.textContent || '').trim();
+        if (text.length < 3 || text.length > 40) continue;
+        // 店铺名通常是英文字符+空格
+        if (!/[A-Za-z]{4,}/.test(text)) continue;
+        // 排除按钮
+        const tag = el.tagName.toLowerCase();
+        const cls = el.className?.toString() || '';
+        if (cls.includes('button') || cls.includes('title') || cls.includes('tab')) continue;
+        // 元素必须有自己的边界（非纯文本节点包装器）
+        const r = el.getBoundingClientRect();
+        if (r.width < 60 || r.height < 20 || r.y < 0) continue;
+        // 只要自身就有shop名文字的元素（不是包含子元素）
+        const ownText = Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join('');
+        if (ownText.length === 0) continue;
+        candidates.push({
+          tag, cls: cls.slice(0, 80), text: text.slice(0, 30),
+          x: Math.round(r.x + r.width / 2),
+          y: Math.round(r.y + r.height / 2),
+          visible: true
+        });
+      }
+      // 去重同坐标
+      const seen = new Set();
+      const unique = candidates.filter(c => {
+        const k = c.x + ',' + c.y;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      if (unique.length > 0) return { selector: 'fallback', items: unique };
+
+      return { error: 'no-shop-items', dialogText: (shopDialog.textContent || '').trim().slice(0, 300) };
     });
-    console.log('[上品] 1.3 验证: 已选中店铺数量', shopSelectedCount);
-    if (shopSelectedCount < 2) {
-      // 至少应该有"全选"本身 + 1个店铺
-      throw new Error('步骤1-点击全选后选中店铺数=' + shopSelectedCount + ', 太少');
+
+    console.log('[上品] 1.3 店铺项探测:', JSON.stringify(shopItems).slice(0, 500));
+    if (shopItems.error) {
+      await page.screenshot({ path: 'debug-listing-step1-3-noshops.png' }).catch(() => {});
+      throw new Error('步骤1.3-店铺项未找到: ' + shopItems.error);
+    }
+
+    // 逐个点击店铺卡片
+    const totalShops = shopItems.items.length;
+    console.log('[上品] 1.3 找到', totalShops, '个店铺项，开始逐个点击');
+    for (let k = 0; k < totalShops; k++) {
+      const item = shopItems.items[k];
+      if (item.selected) {
+        console.log(`[上品] 1.3 [${k + 1}/${totalShops}] 已选中: ${item.text}`);
+        continue;
+      }
+      await page.mouse.click(item.x, item.y);
+      await sleep(200);
+      console.log(`[上品] 1.3 [${k + 1}/${totalShops}] 点击: ${item.text}`);
+    }
+    await sleep(1000);
+    await page.screenshot({ path: 'debug-listing-step1-3-after-select.png' }).catch(() => {});
+
+    // 验证：再读一次页面，确认"已选"状态变化
+    const afterSelect = await page.evaluate((sel) => {
+      let shopDialog = null;
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog, .jx-overlay-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        const text = (d.textContent || '').trim();
+        if (!text.includes('选择店铺') && !text.includes('店铺名称')) continue;
+        if (d.querySelector('.jx-tree')) continue;
+        if (d.querySelector('.collect-box-editor')) continue;
+        const rect = d.getBoundingClientRect();
+        if (rect.width > 1300 || rect.height > 800) continue;
+        shopDialog = d;
+        break;
+      }
+      if (!shopDialog) return { error: 'dialog-gone' };
+      // 统计 selected/active/checked
+      const selectedCount = shopDialog.querySelectorAll(
+        '.is-selected, [class*="selected"]:not([class*="unselected"]), .active, .is-checked, .is-active'
+      ).length;
+      // 也看看tab上的计数
+      const tabText = (shopDialog.textContent || '').match(/已选[^\d]*(\d+)|\((\d+)\s*\/\s*\d+\)/);
+      return {
+        selectedCount,
+        tabCounter: tabText ? tabText[0] : null,
+        fullText: (shopDialog.textContent || '').trim().slice(0, 200)
+      };
+    });
+    console.log('[上品] 1.3 验证:', JSON.stringify(afterSelect));
+
+    // 如果"已选"计数仍是0，说明点击没生效
+    if (afterSelect.tabCounter && /^\(?已选[^\d]*0|\(0\s*\/\s*\d+\)/.test(afterSelect.tabCounter)) {
+      throw new Error('步骤1.3-点击店铺后已选数仍为0: ' + afterSelect.tabCounter);
     }
 
     // ---- 1.4 点弹窗"确定" ----
