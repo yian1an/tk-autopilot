@@ -923,6 +923,43 @@ async function listOneProduct(page, productIndex) {
     await page.mouse.click(confirmBtnInfo.x, confirmBtnInfo.y);
     await sleep(3000);
 
+    // ---- 1.4.1 处理"还没保存修改"确认弹窗 ----
+    // 妙手检测到商品有"未保存的修改"（残留自上次运行或当前店铺变更）
+    // 点"确认离开"放弃旧修改继续
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const unsavedWarning = await page.evaluate(() => {
+        // 在任何可见弹窗里找"还没保存修改"/"未保存"/"确认离开"文字
+        for (const d of document.querySelectorAll('.el-message-box, .el-dialog, .jx-dialog, [role="dialog"]')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('未保存') && !text.includes('还没保存') && !text.includes('保存修改') &&
+              !text.includes('确认离开') && !text.includes('放弃修改')) continue;
+          // 找 "确认离开" / "离开" / "确定" 按钮（优先带"离开"的）
+          const btns = Array.from(d.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+          const priorityOrder = ['确认离开', '离开', '放弃修改', '放弃', '确定', 'OK'];
+          for (const priority of priorityOrder) {
+            for (const b of btns) {
+              if ((b.textContent || '').trim() === priority) {
+                const r = b.getBoundingClientRect();
+                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), btnText: priority };
+              }
+            }
+          }
+          // 找不到具体文字，兜底用第二个按钮（通常是确认）
+          if (btns.length >= 2) {
+            const b = btns[btns.length - 1]; // 最后一个，通常是主操作
+            const r = b.getBoundingClientRect();
+            return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), btnText: (b.textContent || '').trim() };
+          }
+        }
+        return null;
+      });
+      if (!unsavedWarning) break; // 没警告就退出循环
+      console.log('[上品] 1.4.1 检测到"未保存修改"警告, 点击:', unsavedWarning.btnText);
+      await page.mouse.click(unsavedWarning.x, unsavedWarning.y);
+      await sleep(2000);
+    }
+
     // ---- 1.5 错误检测 ----
     const step1Err = await findErrorToast(page);
     if (step1Err) {
