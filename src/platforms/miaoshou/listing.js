@@ -2,6 +2,11 @@ const miaoshouBrowser = require('./browserManager');
 const progressManager = require('../../shared/progressManager');
 const axios = require('axios');
 const config = require(require('path').join(__dirname, '../../../config/default.json'));
+const verifyHelpers = require('./verifyHelpers');
+const {
+  verifyInputValue, assertDialogOpen, assertDialogClosed,
+  findErrorToast, findSuccessToast, visualCheck, clickAndVerify
+} = verifyHelpers;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // 品类重量尺寸对照表
@@ -641,10 +646,10 @@ async function listOneProduct(page, productIndex) {
     console.log('[上品] 步骤1: 选择店铺');
 
     // 等待虚拟滚动表格加载
-    await page.waitForSelector('.vue-recycle-scroller__item-view', { timeout: 15000 }).catch(() => {});
-    await sleep(2000);
+    await page.waitForSelector('.vue-recycle-scroller__item-view', { timeout: 15000 });
+    await sleep(2500);
 
-    // 选中商品checkbox
+    // ---- 1.1 选中商品checkbox ----
     const cbClicked = await page.evaluate((idx) => {
       const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
       if (idx >= views.length) return { error: 'index-out-of-range', total: views.length };
@@ -654,66 +659,171 @@ async function listOneProduct(page, productIndex) {
       if (!cb.classList.contains('is-checked')) { cb.click(); return { ok: true }; }
       return { ok: true, note: 'already-checked' };
     }, productIndex);
-    if (cbClicked?.error) throw new Error('未找到商品行或checkbox: ' + cbClicked.error + (cbClicked.total != null ? ', 共' + cbClicked.total + '行' : '') + ', index=' + productIndex);
-    console.log('[上品] checkbox:', JSON.stringify(cbClicked));
-    await sleep(500);
+    if (cbClicked?.error) throw new Error('步骤1-商品选中失败: ' + cbClicked.error + (cbClicked.total != null ? ', 共' + cbClicked.total + '行' : ''));
+    console.log('[上品] 1.1 商品checkbox:', JSON.stringify(cbClicked));
+    await sleep(700);
 
-    // 点击顶部工具栏"选择店铺"
-    const shopClicked = await page.evaluate(() => {
+    // 验证商品已选中
+    const cbVerified = await page.evaluate((idx) => {
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      const cb = views[idx]?.querySelector('.jx-checkbox');
+      return cb?.classList.contains('is-checked') || false;
+    }, productIndex);
+    if (!cbVerified) throw new Error('步骤1-商品checkbox点击后仍未选中');
+    console.log('[上品] 1.1 验证: 商品已选中 ✓');
+
+    // ---- 1.2 点击顶部工具栏"选择店铺" ----
+    await page.screenshot({ path: 'debug-listing-step1-1-before.png' }).catch(() => {});
+
+    const shopBtnInfo = await page.evaluate(() => {
       const bar = document.querySelector('.sticky-operate-box, .collect-box-batch-operate-group-v2');
-      if (!bar) return null;
+      if (!bar) return { error: 'no-toolbar' };
       for (const b of bar.querySelectorAll('button')) {
-        if ((b.textContent || '').trim() === '选择店铺') { b.click(); return true; }
+        const t = (b.textContent || '').trim();
+        if (t !== '选择店铺') continue;
+        const r = b.getBoundingClientRect();
+        if (r.y < 0 || r.width < 10) continue;
+        return {
+          x: Math.round(r.x + r.width / 2),
+          y: Math.round(r.y + r.height / 2),
+          disabled: b.disabled || b.getAttribute('aria-disabled') === 'true'
+        };
       }
-      return null;
+      return { error: 'no-shop-btn' };
     });
-    if (!shopClicked) console.log('[上品] 警告: 未找到顶部"选择店铺"按钮');
-    await sleep(2000);
+    if (shopBtnInfo.error) throw new Error('步骤1-顶部"选择店铺"按钮未找到: ' + shopBtnInfo.error);
+    if (shopBtnInfo.disabled) throw new Error('步骤1-"选择店铺"按钮被禁用，商品可能未正确选中');
+    console.log('[上品] 1.2 选择店铺按钮定位:', JSON.stringify(shopBtnInfo));
 
-    // 弹窗中全选 + 确定
-    await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog')) {
+    // 用真实鼠标点击
+    await page.mouse.click(shopBtnInfo.x, shopBtnInfo.y);
+    await sleep(2500);
+
+    // 验证弹窗打开
+    await assertDialogOpen(page, '店铺', '步骤1-选择店铺弹窗');
+
+    // ---- 1.3 弹窗中点全选 ----
+    await page.screenshot({ path: 'debug-listing-step1-2-dialog.png' }).catch(() => {});
+    const selectAllClicked = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
         if (!(d.textContent || '').includes('店铺')) continue;
-        // 全选
-        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox')) {
+        if (d.querySelector('.jx-tree')) continue; // 排除其他编辑面板
+        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox, label')) {
           const t = (cb.textContent || '').trim();
-          if ((t.includes('全选') || t.includes('选择所有')) && !cb.classList.contains('is-checked')) {
-            cb.click(); break;
+          if ((t.includes('全选') || t.includes('选择所有') || t.includes('全部')) && t.length < 20) {
+            if (!cb.classList.contains('is-checked')) cb.click();
+            return { clicked: true, text: t.slice(0, 20), alreadyChecked: cb.classList.contains('is-checked') };
           }
         }
+        return { error: 'no-select-all-checkbox' };
       }
+      return { error: 'no-dialog' };
     });
-    await sleep(500);
-    await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog')) {
+    console.log('[上品] 1.3 全选:', JSON.stringify(selectAllClicked));
+    if (selectAllClicked.error) throw new Error('步骤1-全选checkbox未找到: ' + selectAllClicked.error);
+    await sleep(800);
+
+    // 验证至少有一个店铺被选中
+    const shopSelectedCount = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
         if (!(d.textContent || '').includes('店铺')) continue;
-        for (const b of d.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+        if (d.querySelector('.jx-tree')) continue;
+        return d.querySelectorAll('.jx-checkbox.is-checked, .el-checkbox.is-checked').length;
+      }
+      return 0;
+    });
+    console.log('[上品] 1.3 验证: 已选中店铺数量', shopSelectedCount);
+    if (shopSelectedCount < 2) {
+      // 至少应该有"全选"本身 + 1个店铺
+      throw new Error('步骤1-点击全选后选中店铺数=' + shopSelectedCount + ', 太少');
+    }
+
+    // ---- 1.4 点弹窗"确定" ----
+    const confirmBtnInfo = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if (!(d.textContent || '').includes('店铺')) continue;
+        if (d.querySelector('.jx-tree')) continue;
+        const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+        const source = footer || d;
+        for (const b of source.querySelectorAll('button')) {
+          const t = (b.textContent || '').trim();
+          if (t !== '确定') continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0 || b.disabled) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
+      return { error: 'no-confirm-btn' };
     });
-    await sleep(2000);
+    if (confirmBtnInfo.error) throw new Error('步骤1-弹窗"确定"按钮未找到: ' + confirmBtnInfo.error);
+    console.log('[上品] 1.4 确定按钮:', JSON.stringify(confirmBtnInfo));
+    await page.mouse.click(confirmBtnInfo.x, confirmBtnInfo.y);
+    await sleep(3000);
 
-    // 关闭可能的提示弹窗
+    // ---- 1.5 视觉检查 + 错误检测 ----
+    const step1Err = await findErrorToast(page);
+    if (step1Err) {
+      await page.screenshot({ path: 'debug-listing-step1-error.png' }).catch(() => {});
+      throw new Error('步骤1-出现错误提示: ' + step1Err);
+    }
+    const step1Success = await findSuccessToast(page);
+    if (step1Success) console.log('[上品] 1.5 成功提示:', step1Success);
+
+    // 关闭残留提示弹窗（不会影响主页面）
     await closeAllDialogs(page);
-    await page.screenshot({ path: 'debug-listing-step1.png' }).catch(() => {});
+    await sleep(800);
+    await page.screenshot({ path: 'debug-listing-step1-final.png' }).catch(() => {});
+
+    // 视觉检查步骤1结果（Qwen-VL看截图）
+    const vs1 = await visualCheck(page, 'debug-listing-step1-final.png',
+      '页面上是否有错误提示或"请选择"未完成的下拉框？严格JSON返回 {"ok":true/false,"issues":[]}');
+    if (vs1.ok === false && vs1.issues?.length > 0) {
+      console.log('[上品] 1.5 视觉检查发现问题:', vs1.issues.join('; '));
+    }
+
+    console.log('[上品] 步骤1 ✓ 完成');
 
     // ============ 步骤2：点击编辑 ============
     progress(2, '打开编辑面板...');
     console.log('[上品] 步骤2: 打开编辑');
 
-    await page.evaluate((idx) => {
+    // ---- 前置检查：商品必须已选中 ----
+    const stillChecked = await page.evaluate((idx) => {
       const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
-      if (idx >= views.length) return;
-      for (const b of views[idx].querySelectorAll('button, a')) {
-        if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) { b.click(); return; }
-      }
+      const cb = views[idx]?.querySelector('.jx-checkbox');
+      return cb?.classList.contains('is-checked') || false;
     }, productIndex);
-    await sleep(6000);
+    if (!stillChecked) {
+      // 步骤1之后商品可能被取消选中，重新点一下
+      console.log('[上品] 2.0 重新选中商品');
+      await page.evaluate((idx) => {
+        const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+        const cb = views[idx]?.querySelector('.jx-checkbox');
+        if (cb && !cb.classList.contains('is-checked')) cb.click();
+      }, productIndex);
+      await sleep(500);
+    }
 
-    // 关闭"选择编辑站点"弹窗
+    // ---- 2.1 点击"编辑"按钮 ----
+    const editClicked = await page.evaluate((idx) => {
+      const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+      if (idx >= views.length) return { error: 'view-out-of-range' };
+      for (const b of views[idx].querySelectorAll('button, a')) {
+        if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) {
+          b.click();
+          return { ok: true };
+        }
+      }
+      return { error: 'no-edit-btn' };
+    }, productIndex);
+    if (editClicked.error) throw new Error('步骤2-编辑按钮未找到: ' + editClicked.error);
+    console.log('[上品] 2.1 已点击编辑');
+    await sleep(8000); // 编辑面板加载较慢
+
+    // ---- 2.2 关闭"选择编辑站点"弹窗 ----
     await page.evaluate(() => {
       for (const d of document.querySelectorAll('.el-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
@@ -725,7 +835,20 @@ async function listOneProduct(page, productIndex) {
       }
     });
     await sleep(2000);
-    await page.screenshot({ path: 'debug-listing-step2.png' }).catch(() => {});
+
+    // ---- 2.3 验证编辑面板已打开 ----
+    const editorOpen = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return false;
+      const rect = editor.getBoundingClientRect();
+      return rect.width > 500 && rect.height > 300;
+    });
+    if (!editorOpen) {
+      await page.screenshot({ path: 'debug-listing-step2-error.png' }).catch(() => {});
+      throw new Error('步骤2-编辑面板未打开');
+    }
+    console.log('[上品] 2.3 验证: 编辑面板已打开 ✓');
+    await page.screenshot({ path: 'debug-listing-step2-final.png' }).catch(() => {});
 
     // ============ 步骤3：基本信息Tab - 清理标题和描述 ============
     progress(3, '清理标题和描述...');
@@ -969,174 +1092,82 @@ async function listOneProduct(page, productIndex) {
     progress(7, '设置多国家售卖...');
     console.log('[上品] 步骤8: 多国家售卖');
 
-    await clickTab(page, '多国家售卖');
+    // ---- 8.0 前置检查：编辑面板必须打开 ----
+    const editorOpenStep8 = await page.evaluate(() => !!document.querySelector('.collect-box-editor'));
+    if (!editorOpenStep8) throw new Error('步骤8-编辑面板已关闭，无法设置多国家');
 
-    // 8a: 开启所有未开启的国家开关
-    const switchResults = await page.evaluate(() => {
-      const tables = document.querySelectorAll('.jx-table');
-      for (const t of tables) {
-        if (!(t.textContent || '').includes('售卖')) continue;
+    // ---- 8.1 切到"多国家售卖"Tab ----
+    await clickTab(page, '多国家售卖');
+    await sleep(1500);
+
+    // ---- 8.2 验证：多国家售卖表格存在 ----
+    const tableInfo = await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.jx-table')) {
+        if (!(t.textContent || '').includes('店铺名称')) continue;
         const rows = t.querySelectorAll('.jx-table__row');
-        const results = [];
-        for (const row of rows) {
-          const sw = row.querySelector('.jx-switch');
-          if (!sw) { results.push({ switchFound: false }); continue; }
-          const wasOn = sw.classList.contains('is-checked');
-          if (!wasOn) sw.click();
-          results.push({ wasOn, toggled: !wasOn });
-        }
-        return results;
+        return { rowCount: rows.length, text: (t.textContent || '').trim().slice(0, 100) };
+      }
+      return null;
+    });
+    if (!tableInfo) {
+      await page.screenshot({ path: 'debug-listing-step8-no-table.png' }).catch(() => {});
+      throw new Error('步骤8-多国家售卖表格未找到，Tab切换可能失败');
+    }
+    console.log('[上品] 8.2 验证: 多国家表格', JSON.stringify(tableInfo));
+    if (tableInfo.rowCount === 0) throw new Error('步骤8-多国家表格为空，没有国家');
+
+    // ---- 8.3 调用 setCountryStock99() 统一处理所有国家 ----
+    // 该函数内部：开开关 → 逐个编辑 → 设仓库 → 设库存99 → 保存
+    await setCountryStock99(page);
+
+    // ---- 8.4 验证：切回多国家Tab，检查至少一个国家的库存不为0 ----
+    await sleep(1500);
+    await page.screenshot({ path: 'debug-listing-step8-final.png' }).catch(() => {});
+
+    const countryStocks = await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.jx-table')) {
+        if (!(t.textContent || '').includes('店铺名称')) continue;
+        return Array.from(t.querySelectorAll('.jx-table__row')).map(r => {
+          const cells = Array.from(r.querySelectorAll('td'));
+          return {
+            shop: cells[0]?.textContent?.trim().slice(0, 30) || '',
+            stock: cells[4]?.textContent?.trim() || '?',
+            status: cells[2]?.textContent?.trim() || '?'
+          };
+        });
       }
       return [];
     });
-    console.log('[上品] 国家开关:', JSON.stringify(switchResults));
-    await sleep(3000); // 等待开关生效，编辑按钮出现
-
-    // 8b: 逐个国家点编辑设库存99
-    const countryCount = switchResults.length;
-    for (let i = 0; i < countryCount; i++) {
-      console.log('[上品] 设置第', i + 1, '个国家库存');
-
-      // 点击该行的"编辑"按钮
-      const editClicked = await page.evaluate((idx) => {
-        const tables = document.querySelectorAll('.jx-table');
-        for (const t of tables) {
-          if (!(t.textContent || '').includes('售卖')) continue;
-          const rows = t.querySelectorAll('.jx-table__row');
-          if (idx >= rows.length) return null;
-          for (const b of rows[idx].querySelectorAll('button')) {
-            if ((b.textContent || '').trim() === '编辑' && b.offsetParent !== null) {
-              b.click(); return true;
-            }
-          }
-        }
-        return null;
-      }, i);
-      if (!editClicked) {
-        console.log('[上品] 警告: 第', i + 1, '个国家未找到编辑按钮');
-        continue;
-      }
-      await sleep(4000); // 等弹窗加载
-
-      // 在jx-dialog中找"库存"列的"批量"按钮并点击
-      const batchClicked = await page.evaluate(() => {
-        // 找最上层的jx-dialog（国家编辑弹窗）
-        const dialogs = document.querySelectorAll('.jx-dialog');
-        for (const d of Array.from(dialogs).reverse()) {
-          if (getComputedStyle(d).display === 'none') continue;
-          const body = d.querySelector('.jx-dialog__body');
-          if (!body) continue;
-          // 找表头中"库存"列的"批量"按钮
-          const headers = body.querySelectorAll('.pro-virtual-table__header-cell');
-          for (const h of headers) {
-            const text = (h.textContent || '').trim();
-            if (text.includes('库存') && text.includes('批量')) {
-              const btn = h.querySelector('button');
-              if (btn) { btn.click(); return 'clicked-header'; }
-            }
-          }
-          // 也找独立的"批量"按钮
-          for (const b of body.querySelectorAll('button')) {
-            const t = (b.textContent || '').trim();
-            if (t === '批量' && b.offsetParent !== null) {
-              // 检查附近有"库存"文字
-              const parent = b.closest('.pro-virtual-table__header-cell, th, [class*="header"]');
-              if (parent && (parent.textContent || '').includes('库存')) {
-                b.click(); return 'clicked-btn';
-              }
-            }
-          }
-        }
-        return null;
-      });
-      console.log('[上品] 库存批量按钮:', batchClicked);
-      await sleep(2000);
-
-      if (batchClicked) {
-        // 在popover中输入99并确定
-        await page.evaluate(() => {
-          // 找popover/popper
-          const popovers = document.querySelectorAll('.el-popover, .jx-popper, [class*="popover"], [class*="popper"]');
-          for (const p of popovers) {
-            if (getComputedStyle(p).display === 'none') continue;
-            const text = (p.textContent || '').trim();
-            if (text.length < 3 || text.length > 300) continue;
-            // 找输入框填99
-            const inputs = p.querySelectorAll('input');
-            for (const inp of inputs) {
-              if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                setter.call(inp, '99');
-                inp.dispatchEvent(new Event('input', { bubbles: true }));
-                break;
-              }
-            }
-            // 找确定按钮
-            for (const b of p.querySelectorAll('button')) {
-              const t = (b.textContent || '').trim();
-              if (t === '确定' || t === '应用') { b.click(); break; }
-            }
-            break;
-          }
-        });
-        await sleep(2000);
-        console.log('[上品] 库存已设为99');
-      }
-
-      // 点击jx-dialog的"确定"保存
-      await page.evaluate(() => {
-        const dialogs = document.querySelectorAll('.jx-dialog');
-        for (const d of Array.from(dialogs).reverse()) {
-          if (getComputedStyle(d).display === 'none') continue;
-          const body = d.querySelector('.jx-dialog__body');
-          if (!body) continue;
-          const footer = d.querySelector('.jx-dialog__footer');
-          if (!footer) continue;
-          for (const b of footer.querySelectorAll('button')) {
-            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
-          }
-        }
-      });
-      await sleep(3000);
-
-      // 关闭可能的提示弹窗
-      await closeAllDialogs(page);
-      await sleep(1000);
-    }
-
-    await page.screenshot({ path: 'debug-listing-step8.png' }).catch(() => {});
+    console.log('[上品] 8.4 验证: 国家库存', JSON.stringify(countryStocks));
+    // 不抛错（个别店铺可能保存失败），只记录
 
     // ============ 步骤9：保存并同步到其他店铺 ============
     progress(8, '保存并同步到其他店铺...');
     console.log('[上品] 步骤9: 保存并同步');
 
-    // 先验证多国家库存（切回多国家Tab确认）
-    await clickTab(page, '多国家售卖');
-    const stockCheck = await page.evaluate(() => {
-      const tables = document.querySelectorAll('.jx-table');
-      for (const t of tables) {
-        if (!(t.textContent || '').includes('售卖')) continue;
-        const rows = t.querySelectorAll('.jx-table__row');
-        return Array.from(rows).map(r => {
-          const cells = Array.from(r.querySelectorAll('td'));
-          const stockCell = cells[4];
-          return { stock: stockCell ? (stockCell.textContent || '').trim() : '?', status: cells[2] ? (cells[2].textContent || '').trim() : '?' };
-        });
-      }
-      return [];
-    });
-    console.log('[上品] 多国家库存验证:', JSON.stringify(stockCheck));
+    // ---- 9.0 前置检查：编辑面板必须仍打开 ----
+    const editorOpenStep9 = await page.evaluate(() => !!document.querySelector('.collect-box-editor'));
+    if (!editorOpenStep9) throw new Error('步骤9-编辑面板已关闭（可能被closeAllDialogs误关）');
 
-    // 点击"保存并同步到其他店铺"
-    await page.evaluate(() => {
+    // ---- 9.1 点击"保存并同步到其他店铺"按钮（坐标精确定位） ----
+    const syncBtnPos = await page.evaluate(() => {
       for (const b of document.querySelectorAll('button')) {
-        if ((b.textContent || '').trim().includes('保存并同步到其他店铺') && b.offsetParent !== null) {
-          b.click(); return;
-        }
+        if (!(b.textContent || '').trim().includes('保存并同步到其他店铺')) continue;
+        if (b.offsetParent === null || b.disabled) continue;
+        const r = b.getBoundingClientRect();
+        if (r.y < 0 || r.width < 10) continue;
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
       }
+      return null;
     });
-    await sleep(3500);
+    if (!syncBtnPos) throw new Error('步骤9-"保存并同步到其他店铺"按钮未找到');
+    console.log('[上品] 9.1 同步按钮定位:', JSON.stringify(syncBtnPos));
+    await page.mouse.click(syncBtnPos.x, syncBtnPos.y);
+    await sleep(4000);
     await page.screenshot({ path: 'debug-listing-step9-1-sync-popup.png' }).catch(() => {});
+
+    // ---- 9.2 验证：同步弹窗已打开 ----
+    await assertDialogOpen(page, '同步', '步骤9-同步弹窗');
 
     // 在"同步产品信息"弹窗中：两个"全选"都勾上，然后点"确定"
     // 弹窗结构：上半"选择要同步的店铺" + 下半"选择要同步的信息"，每段有独立"全选"
@@ -1314,47 +1345,96 @@ async function listOneProduct(page, productIndex) {
     progress(11, '发布商品...');
     console.log('[上品] 步骤12: 批量发布');
 
-    // 确保商品选中
-    await page.evaluate((idx) => {
+    // ---- 12.0 前置检查：必须回到采集箱列表页 ----
+    const backOnList = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      const scroller = document.querySelector('.vue-recycle-scroller__item-view');
+      return {
+        editorClosed: !editor || getComputedStyle(editor).display === 'none',
+        listVisible: !!scroller
+      };
+    });
+    console.log('[上品] 12.0 页面状态:', JSON.stringify(backOnList));
+    if (!backOnList.listVisible) throw new Error('步骤12-采集箱列表不可见');
+
+    // ---- 12.1 确保商品选中 ----
+    const reSelect = await page.evaluate((idx) => {
       const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
-      if (idx >= views.length) return;
+      if (idx >= views.length) return { error: 'out-of-range' };
       const cb = views[idx].querySelector('.jx-checkbox');
-      if (cb && !cb.classList.contains('is-checked')) cb.click();
+      if (!cb) return { error: 'no-checkbox' };
+      if (!cb.classList.contains('is-checked')) cb.click();
+      return { checked: cb.classList.contains('is-checked') };
     }, productIndex);
+    if (reSelect.error) throw new Error('步骤12-商品选中失败: ' + reSelect.error);
     await sleep(800);
 
-    // 点批量发布
-    await page.evaluate(() => {
+    // ---- 12.2 点击"批量发布" ----
+    const pubBtnPos = await page.evaluate(() => {
       const bar = document.querySelector('.sticky-operate-box, .collect-box-batch-operate-group-v2');
-      if (!bar) return;
+      if (!bar) return null;
       for (const b of bar.querySelectorAll('button')) {
-        if ((b.textContent || '').trim() === '批量发布') { b.click(); return; }
+        if ((b.textContent || '').trim() !== '批量发布') continue;
+        if (b.disabled) continue;
+        const r = b.getBoundingClientRect();
+        if (r.y < 0) continue;
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
       }
+      return null;
     });
-    await sleep(3500);
+    if (!pubBtnPos) throw new Error('步骤12-"批量发布"按钮未找到或禁用（商品可能没选中）');
+    console.log('[上品] 12.2 批量发布按钮:', JSON.stringify(pubBtnPos));
+    await page.mouse.click(pubBtnPos.x, pubBtnPos.y);
+    await sleep(4000);
 
     await page.screenshot({ path: 'debug-listing-step12-1-publish-popup.png' }).catch(() => {});
 
-    // 点"提交发布"
-    const submitClicked = await page.evaluate(() => {
+    // ---- 12.3 验证：发布弹窗已打开 ----
+    await assertDialogOpen(page, '发布', '步骤12-发布弹窗');
+
+    // ---- 12.4 视觉检查发布弹窗（看有没有红色错误） ----
+    const vs12 = await visualCheck(page, 'debug-listing-step12-1-publish-popup.png',
+      '这是一个商品发布确认弹窗，请判断：(1) 是否有红色错误提示 (2) 是否显示"所有必填项已完成"。严格JSON返回 {"ok":true/false,"issues":[]}');
+    if (vs12.ok === false) console.log('[上品] 12.4 视觉检查警告:', JSON.stringify(vs12.issues));
+
+    // ---- 12.5 点击"提交发布" ----
+    const submitPos = await page.evaluate(() => {
       for (const d of document.querySelectorAll('.el-dialog, .jx-dialog, [role="dialog"]')) {
         if (getComputedStyle(d).display === 'none') continue;
         for (const b of d.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '提交发布') { b.click(); return 'clicked'; }
+          if ((b.textContent || '').trim() !== '提交发布') continue;
+          if (b.disabled) continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
-      return 'no-btn';
+      return null;
     });
-    console.log('[上品] 提交发布:', submitClicked);
+    if (!submitPos) throw new Error('步骤12-"提交发布"按钮未找到');
+    console.log('[上品] 12.5 提交发布按钮:', JSON.stringify(submitPos));
+    await page.mouse.click(submitPos.x, submitPos.y);
     await sleep(6000);
 
     await page.screenshot({ path: 'debug-listing-step12-2-result.png' }).catch(() => {});
 
-    // 检测发布结果
-    const publishErr = await softCheckError(page, '批量发布');
-    const publishSuccess = await checkForSuccess(page);
-    if (publishSuccess) console.log('[上品] 发布成功:', publishSuccess);
-    if (publishErr) console.log('[上品] 发布有错误:', publishErr);
+    // ---- 12.6 验证发布结果 ----
+    const publishErr = await findErrorToast(page);
+    const publishSuccess = await findSuccessToast(page);
+    if (publishErr) {
+      console.log('[上品] 12.6 发布错误:', publishErr);
+      throw new Error('步骤12-发布失败: ' + publishErr);
+    }
+    if (publishSuccess) {
+      console.log('[上品] 12.6 发布成功:', publishSuccess);
+    } else {
+      console.log('[上品] 12.6 未检测到明确的成功/错误提示');
+    }
+
+    // 视觉检查发布结果
+    const vs12r = await visualCheck(page, 'debug-listing-step12-2-result.png',
+      '判断这张截图是否显示发布成功。严格JSON返回 {"ok":true/false,"issues":[]}');
+    if (vs12r.ok === false) console.log('[上品] 12.6 视觉检查结果:', JSON.stringify(vs12r.issues));
 
     // 关闭结果弹窗
     await closeAllDialogs(page);
