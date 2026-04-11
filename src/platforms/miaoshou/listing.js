@@ -884,13 +884,21 @@ async function listOneProduct(page, productIndex) {
     await closeAllDialogs(page);
     await sleep(800);
 
-    // ---- 1.6 关键等待：产品自动关联预发布类目 ----
-    // 妙手后台需要几秒时间把选中的店铺关联到产品，并自动填充"预发布类目"
-    // 在此完成前点"编辑"会进入空白页或后续步骤找不到数据
-    console.log('[上品] 1.6 等待预发布类目自动填充...');
-    let categoryFilled = false;
-    const maxWait = 30000; // 最多等30秒
+    // ---- 1.6 关键等待：产品真正就绪（非加载中状态） ----
+    // 妙手后台需要几秒匹配类目，在此期间商品行会显示"加载中"等占位文字
+    // 判断条件（全部满足才算就绪）：
+    //   A. 行文字不含加载关键词（加载中/处理中/匹配中/分类中/请稍候/Loading/...）
+    //   B. 行文字连续 2 次轮询保持一致（稳定 = 不再更新）
+    //   C. "编辑"按钮可见且未禁用
+    console.log('[上品] 1.6 等待产品就绪（预发布类目加载完成）...');
+
+    const LOADING_KEYWORDS = ['加载中', '处理中', '匹配中', '分类中', '请稍候', '载入中', '获取中', 'Loading', 'loading', '...'];
+    let prevText = '';
+    let stableCount = 0;
+    let isReady = false;
+    const maxWait = 60000; // 最多等60秒
     const startWait = Date.now();
+    let lastState = null;
 
     while (Date.now() - startWait < maxWait) {
       const state = await page.evaluate((idx) => {
@@ -898,23 +906,53 @@ async function listOneProduct(page, productIndex) {
         if (idx >= views.length) return { error: 'out-of-range' };
         const row = views[idx];
         const text = (row.textContent || '').trim();
-        // 预发布类目填充后行里会出现类目/店铺相关文字，并且不再是"请选择类目"或"未分配"
-        const hasCategory = text.includes('预发布') || text.includes('类目') ||
-                            text.includes('Jewelry') || text.includes('Beauty') || text.includes('Pooop') || text.includes('DazzleN');
-        const isEmpty = text.includes('请选择类目') || text.includes('未分配') || text.length < 30;
-        return { text: text.slice(0, 200), hasCategory, isEmpty };
+        // 检查编辑按钮可用性
+        let editBtnReady = false;
+        for (const b of row.querySelectorAll('button, a')) {
+          if ((b.textContent || '').trim() !== '编辑') continue;
+          const disabled = b.disabled || b.getAttribute('aria-disabled') === 'true' || (b.className || '').toString().includes('is-disabled');
+          if (!disabled && b.offsetParent !== null) { editBtnReady = true; break; }
+        }
+        // 检查是否有spinner/loading图标
+        const hasLoadingIcon = !!row.querySelector('.el-loading-mask, .jx-loading, [class*="loading"]:not([class*="loaded"]), .is-loading');
+        return { text: text.slice(0, 200), editBtnReady, hasLoadingIcon };
       }, productIndex);
 
-      if (state?.hasCategory && !state?.isEmpty) {
-        categoryFilled = true;
-        console.log('[上品] 1.6 预发布类目已填充:', state.text.slice(0, 80));
-        break;
+      if (state?.error) throw new Error('步骤1.6-商品行消失: ' + state.error);
+      lastState = state;
+
+      // 条件A: 不含加载关键词
+      const hasLoadingText = LOADING_KEYWORDS.some(kw => state.text.includes(kw));
+      // 条件B: 文字稳定
+      const isStable = state.text === prevText;
+      // 条件C: 编辑按钮可用
+      const btnOk = state.editBtnReady;
+      // 条件D: 无 loading 图标
+      const noLoadingIcon = !state.hasLoadingIcon;
+
+      if (!hasLoadingText && isStable && btnOk && noLoadingIcon) {
+        stableCount++;
+        if (stableCount >= 2) {
+          isReady = true;
+          console.log('[上品] 1.6 产品已就绪:', state.text.slice(0, 100));
+          break;
+        }
+      } else {
+        stableCount = 0;
       }
-      await sleep(1500);
+
+      prevText = state.text;
+      const elapsed = Math.floor((Date.now() - startWait) / 1000);
+      console.log(`[上品] 1.6 [${elapsed}s] 等待... loadingText=${hasLoadingText} stable=${isStable} btnOk=${btnOk} noIcon=${noLoadingIcon} text="${state.text.slice(0, 60)}"`);
+      await sleep(2000);
     }
-    if (!categoryFilled) {
-      console.log('[上品] 1.6 警告: 等待30秒后预发布类目仍未填充，继续执行');
+
+    if (!isReady) {
+      await page.screenshot({ path: 'debug-listing-step1-6-timeout.png' }).catch(() => {});
+      console.log('[上品] 1.6 警告: 60秒后产品仍未就绪，最后状态:', JSON.stringify(lastState));
+      // 不 throw —— 继续尝试步骤2，让后续验证来决定是否真失败
     }
+
     await sleep(1500);
 
     await page.screenshot({ path: 'debug-listing-step1-final.png' }).catch(() => {});
@@ -978,7 +1016,7 @@ async function listOneProduct(page, productIndex) {
     });
     await sleep(2000);
 
-    // ---- 2.3 验证编辑面板已打开 ----
+    // ---- 2.3 验证编辑面板已打开 + 等待内容渲染 ----
     const editorOpen = await page.evaluate(() => {
       const editor = document.querySelector('.collect-box-editor');
       if (!editor) return false;
@@ -990,6 +1028,33 @@ async function listOneProduct(page, productIndex) {
       throw new Error('步骤2-编辑面板未打开');
     }
     console.log('[上品] 2.3 验证: 编辑面板已打开 ✓');
+
+    // ---- 2.4 等待编辑面板内容完全渲染（有产品标题+Tab导航） ----
+    console.log('[上品] 2.4 等待编辑面板内容渲染...');
+    let editorContentReady = false;
+    const edStart = Date.now();
+    while (Date.now() - edStart < 30000) {
+      const st = await page.evaluate(() => {
+        const editor = document.querySelector('.collect-box-editor');
+        if (!editor) return null;
+        const hasTabs = editor.querySelectorAll('.scroll-menu-nav__item').length >= 3;
+        const hasTitleInput = !!editor.querySelector('.jx-form-item input[value]');
+        // 检查是否有loading遮罩
+        const hasLoading = !!editor.querySelector('.el-loading-mask, .jx-loading, .is-loading');
+        return { hasTabs, hasTitleInput, hasLoading };
+      });
+      if (st && st.hasTabs && !st.hasLoading) {
+        editorContentReady = true;
+        console.log('[上品] 2.4 编辑面板已渲染:', JSON.stringify(st));
+        break;
+      }
+      await sleep(1500);
+    }
+    if (!editorContentReady) {
+      console.log('[上品] 2.4 警告: 编辑面板内容未完全就绪');
+    }
+    await sleep(1000);
+
     await page.screenshot({ path: 'debug-listing-step2-final.png' }).catch(() => {});
 
     // ============ 步骤3：基本信息Tab - 清理标题和描述 ============
