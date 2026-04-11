@@ -75,10 +75,30 @@ async function evalClick(page, selector, textMatch) {
 }
 
 // evaluate辅助：关闭所有可见弹窗
+// 关闭所有次要弹窗（toast/confirm/提示），但绝不关主编辑面板
+// 主编辑面板标识：class含collect-box-editor-dialog 或 base-item-edit-dialog，
+// 或包含 .scroll-menu-nav（Tab导航）+ .collect-box-editor-left（店铺树侧栏）
 async function closeAllDialogs(page) {
   await page.evaluate(() => {
-    for (const d of document.querySelectorAll('[role="dialog"], .el-dialog, .jx-overlay-dialog, .el-message-box')) {
+    // 判断是否为主编辑面板
+    const isMainEditor = (el) => {
+      const cls = el.className?.toString() || '';
+      if (cls.includes('collect-box-editor-dialog') || cls.includes('base-item-edit-dialog')) return true;
+      // 结构特征：有Tab导航 + 编辑器内容区
+      if (el.querySelector('.scroll-menu-nav') && el.querySelector('.collect-box-editor')) return true;
+      // 或者尺寸够大（主面板 1360x860）
+      const r = el.getBoundingClientRect();
+      if (r.width >= 1200 && r.height >= 700) return true;
+      return false;
+    };
+
+    for (const d of document.querySelectorAll('[role="dialog"], .el-dialog, .jx-overlay-dialog, .el-message-box, .jx-dialog')) {
       if (getComputedStyle(d).display === 'none') continue;
+      if (isMainEditor(d)) continue; // 跳过主编辑面板
+
+      // 额外排除：包含 .jx-tree 的 jx-dialog 是国家编辑弹窗，也不关（由专门的逻辑关）
+      if (d.classList.contains('jx-dialog') && d.querySelector('.jx-tree')) continue;
+
       for (const b of d.querySelectorAll('button')) {
         const t = (b.textContent || '').trim();
         if (t === '取消' || t === '知道了' || t === '关闭' || t === '确定') { b.click(); break; }
