@@ -1241,100 +1241,453 @@ async function listOneProduct(page, productIndex) {
     console.log('[上品] 步骤4-5: 定价和库存');
 
     await clickTab(page, '销售属性');
+    await sleep(1500);
 
     // 滚到SKU表格
     await page.evaluate(() => {
       const t = document.querySelector('.collect-box-editor .pro-virtual-table');
       if (t) t.scrollIntoView({ block: 'center' });
     });
-    await sleep(1000);
+    await sleep(1500);
 
-    // 5a: 本地展示价批量设置
-    const priceClicked = await page.evaluate(() => {
+    // ==================== 5a: 本地展示价 ====================
+    // 流程：点"本地展示价"列的"批量" → 弹窗 → 修改方式=使用公式 → 倍数=1.8 → 保留2位小数 → 确定
+    console.log('[上品] 5a: 本地展示价批量设置');
+
+    // 定位"本地展示价"列的批量按钮坐标（严格限定在编辑面板内，屏幕内）
+    const priceBatchPos = await page.evaluate(() => {
       const editor = document.querySelector('.collect-box-editor');
       if (!editor) return null;
-      const cells = editor.querySelectorAll('.pro-virtual-table__header-cell');
-      for (const c of cells) {
-        if ((c.textContent || '').includes('本地展示价')) {
-          const btn = c.querySelector('button');
-          if (btn) { btn.click(); return true; }
+      for (const c of editor.querySelectorAll('.pro-virtual-table__header-cell')) {
+        const t = (c.textContent || '').trim();
+        if (!t.includes('本地展示价')) continue;
+        for (const btn of c.querySelectorAll('button')) {
+          if ((btn.textContent || '').trim() !== '批量') continue;
+          const r = btn.getBoundingClientRect();
+          if (r.y < 0 || r.x < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
       return null;
     });
-    if (priceClicked) {
-      await sleep(2000);
-      await page.screenshot({ path: 'debug-listing-step4-price-popup.png' }).catch(() => {});
+    if (!priceBatchPos) {
+      console.log('[上品] 5a 警告: 本地展示价批量按钮未找到, 跳过');
+    } else {
+      await page.mouse.click(priceBatchPos.x, priceBatchPos.y);
+      await sleep(2500);
+      await page.screenshot({ path: 'debug-listing-step5a-1-price-popup.png' }).catch(() => {});
 
-      // 在弹窗中操作（弹窗是el-dialog "批量修改本地展示价"）
-      // 找到弹窗内的确定按钮，先截图看结构，然后点确定
-      await page.evaluate(() => {
-        // 找到"批量修改本地展示价"弹窗
-        for (const d of document.querySelectorAll('.el-dialog')) {
+      // 探测"批量修改本地展示价"弹窗内的表单字段
+      const priceForm = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
           if (getComputedStyle(d).display === 'none') continue;
-          const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
-          if (!title.includes('批量修改') && !title.includes('本地展示价')) continue;
+          if (d.querySelector('.jx-tree')) continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('本地展示价') && !text.includes('批量修改')) continue;
+          const rect = d.getBoundingClientRect();
+          if (rect.y < 0 || rect.width < 200) continue;
 
-          // 默认修改方式通常已经是"修改定价模板"或"使用公式"
-          // 点确定应用当前设置
-          for (const b of d.querySelectorAll('button')) {
-            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+          // 找每个form-item，记录label和相邻的select/input坐标
+          const fields = [];
+          for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item, [class*="form-item"]')) {
+            const label = fi.querySelector('label, .jx-form-item__label, .el-form-item__label');
+            const lbText = label ? (label.textContent || '').trim().slice(0, 20) : '';
+            const select = fi.querySelector('.jx-select, .el-select');
+            const input = fi.querySelector('input[type="text"]:not(.jx-select__input), input[type="number"], input:not([type])');
+            const f = { label: lbText };
+            if (select) {
+              const sr = select.getBoundingClientRect();
+              f.select = {
+                x: Math.round(sr.x + sr.width / 2),
+                y: Math.round(sr.y + sr.height / 2),
+                current: (select.querySelector('.jx-select__selected-label, .el-input__inner, input')?.value ||
+                          select.querySelector('.jx-select__selected-label, .el-input__inner')?.textContent || '').trim()
+              };
+            }
+            if (input) {
+              const ir = input.getBoundingClientRect();
+              f.input = {
+                x: Math.round(ir.x + ir.width / 2),
+                y: Math.round(ir.y + ir.height / 2),
+                val: input.value,
+                ph: input.placeholder || ''
+              };
+            }
+            if (f.select || f.input) fields.push(f);
+          }
+
+          // 找确定按钮
+          let okPos = null;
+          const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+          for (const b of (footer || d).querySelectorAll('button')) {
+            if ((b.textContent || '').trim() !== '确定' || b.offsetParent === null) continue;
+            const br = b.getBoundingClientRect();
+            if (br.y < 0) continue;
+            okPos = { x: Math.round(br.x + br.width / 2), y: Math.round(br.y + br.height / 2) };
+            break;
+          }
+
+          return { fields, okPos };
+        }
+        return null;
+      });
+      console.log('[上品] 5a 价格弹窗字段:', JSON.stringify(priceForm));
+
+      if (priceForm && priceForm.okPos) {
+        // ---- 5a.1 修改方式 = 使用公式 ----
+        const modeField = priceForm.fields.find(f => f.label.includes('修改方式'));
+        if (modeField && modeField.select) {
+          await page.mouse.click(modeField.select.x, modeField.select.y);
+          await sleep(1200);
+          // 点"使用公式"选项
+          const formulaClicked = await page.evaluate(() => {
+            for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
+              if (getComputedStyle(dd).display === 'none') continue;
+              for (const it of dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li')) {
+                const t = (it.textContent || '').trim();
+                if (t === '使用公式' || t.includes('使用公式')) {
+                  const r = it.getBoundingClientRect();
+                  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text: t };
+                }
+              }
+            }
+            return null;
+          });
+          if (formulaClicked) {
+            await page.mouse.click(formulaClicked.x, formulaClicked.y);
+            await sleep(1000);
+            console.log('[上品] 5a.1 修改方式 → 使用公式 ✓');
+          } else {
+            console.log('[上品] 5a.1 警告: 使用公式选项未找到（可能默认已选）');
+            await page.keyboard.press('Escape').catch(() => {});
           }
         }
-      });
-      await sleep(2000);
-      console.log('[上品] 本地展示价批量已应用');
-      await checkForError(page, '本地展示价设置');
+
+        await sleep(500);
+
+        // ---- 5a.2 倍数 = 1.8 ----
+        // 重新读 form 字段，因为切了下拉后字段可能多/变
+        const priceFormAfter = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if (!(d.textContent || '').includes('本地展示价') && !(d.textContent || '').includes('批量修改')) continue;
+            const rect = d.getBoundingClientRect();
+            if (rect.y < 0) continue;
+
+            const fields = [];
+            for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item')) {
+              const label = fi.querySelector('label, .jx-form-item__label');
+              const lbText = label ? (label.textContent || '').trim().slice(0, 20) : '';
+              const inp = fi.querySelector('input[type="text"]:not(.jx-select__input), input[type="number"], input:not([type])');
+              if (inp) {
+                const ir = inp.getBoundingClientRect();
+                if (ir.width < 20) continue;
+                fields.push({
+                  label: lbText,
+                  x: Math.round(ir.x + ir.width / 2),
+                  y: Math.round(ir.y + ir.height / 2),
+                  ph: inp.placeholder || '',
+                  val: inp.value
+                });
+              }
+            }
+            return fields;
+          }
+          return [];
+        });
+        // 找"倍数"输入框 — label含"倍数"或placeholder含"倍数"
+        const multiField = priceFormAfter.find(f => f.label.includes('倍数')) ||
+                           priceFormAfter.find(f => f.ph.includes('倍数')) ||
+                           priceFormAfter.find(f => f.label.includes('系数'));
+        if (multiField) {
+          await page.mouse.click(multiField.x, multiField.y);
+          await sleep(300);
+          await page.keyboard.press('Control+A').catch(() => {});
+          await page.keyboard.press('Meta+A').catch(() => {});
+          await page.keyboard.press('Delete').catch(() => {});
+          await sleep(200);
+          await page.keyboard.type('1.8', { delay: 50 });
+          await sleep(300);
+          await page.keyboard.press('Tab').catch(() => {});
+          await sleep(500);
+          console.log('[上品] 5a.2 倍数 → 1.8 ✓');
+        } else {
+          console.log('[上品] 5a.2 警告: 倍数输入框未找到, fields:', JSON.stringify(priceFormAfter));
+        }
+
+        // ---- 5a.3 保留小数 = 2位 ----
+        const decimalDropdown = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if (!(d.textContent || '').includes('本地展示价') && !(d.textContent || '').includes('批量修改')) continue;
+            for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item')) {
+              const label = fi.querySelector('label, .jx-form-item__label');
+              const lbText = label ? (label.textContent || '').trim() : '';
+              if (!lbText.includes('保留') && !lbText.includes('小数')) continue;
+              const sel = fi.querySelector('.jx-select, .el-select');
+              if (sel) {
+                const r = sel.getBoundingClientRect();
+                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), label: lbText };
+              }
+            }
+          }
+          return null;
+        });
+        if (decimalDropdown) {
+          await page.mouse.click(decimalDropdown.x, decimalDropdown.y);
+          await sleep(1000);
+          const decimalOption = await page.evaluate(() => {
+            for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
+              if (getComputedStyle(dd).display === 'none') continue;
+              for (const it of dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li')) {
+                const t = (it.textContent || '').trim();
+                if (t.includes('2位') || t === '保留2位小数' || t === '2') {
+                  const r = it.getBoundingClientRect();
+                  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+                }
+              }
+            }
+            return null;
+          });
+          if (decimalOption) {
+            await page.mouse.click(decimalOption.x, decimalOption.y);
+            await sleep(1000);
+            console.log('[上品] 5a.3 保留小数 → 2位 ✓');
+          } else {
+            console.log('[上品] 5a.3 警告: 2位小数选项未找到');
+            await page.keyboard.press('Escape').catch(() => {});
+          }
+        } else {
+          console.log('[上品] 5a.3 警告: 保留小数下拉未找到');
+        }
+
+        await page.screenshot({ path: 'debug-listing-step5a-2-price-filled.png' }).catch(() => {});
+
+        // ---- 5a.4 点确定 ----
+        await page.mouse.click(priceForm.okPos.x, priceForm.okPos.y);
+        await sleep(2500);
+
+        // 验证弹窗已关闭
+        const priceDialogClosed = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            const t = (d.textContent || '').trim();
+            if (t.includes('批量修改本地展示价') || (t.includes('本地展示价') && t.includes('修改方式'))) return false;
+          }
+          return true;
+        });
+        if (priceDialogClosed) {
+          console.log('[上品] 5a.4 价格弹窗已关闭 ✓');
+        } else {
+          console.log('[上品] 5a.4 警告: 价格弹窗未关闭, 按ESC');
+          await page.keyboard.press('Escape');
+          await sleep(500);
+        }
+        await softCheckError(page, '5a-本地展示价');
+      } else {
+        console.log('[上品] 5a 警告: 价格弹窗未找到确定按钮, 跳过');
+      }
     }
 
-    // 5b: 库存批量设为99
-    const stockClicked = await page.evaluate(() => {
+    await sleep(1000);
+
+    // ==================== 5b: 库存 ====================
+    // 流程：点"库存"列的"批量" → 弹窗 → "统一将库存设置为"框输入99 → 确定
+    console.log('[上品] 5b: 库存批量设置');
+
+    const stockBatchPos = await page.evaluate(() => {
       const editor = document.querySelector('.collect-box-editor');
       if (!editor) return null;
-      const cells = editor.querySelectorAll('.pro-virtual-table__header-cell');
-      for (const c of cells) {
+      for (const c of editor.querySelectorAll('.pro-virtual-table__header-cell')) {
         const t = (c.textContent || '').trim();
-        if (t.startsWith('库存') && !t.includes('总库存')) {
-          const btn = c.querySelector('button');
-          if (btn) { btn.click(); return true; }
+        if (!t.startsWith('库存') || t.includes('总库存')) continue;
+        for (const btn of c.querySelectorAll('button')) {
+          if ((btn.textContent || '').trim() !== '批量') continue;
+          const r = btn.getBoundingClientRect();
+          if (r.y < 0 || r.x < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
       return null;
     });
-    if (stockClicked) {
-      await sleep(2000);
-      await page.screenshot({ path: 'debug-listing-step5-stock-popup.png' }).catch(() => {});
 
-      // 在弹窗中填99并确定
-      await page.evaluate(() => {
-        for (const d of document.querySelectorAll('.el-dialog')) {
+    if (!stockBatchPos) {
+      console.log('[上品] 5b 警告: 库存批量按钮未找到, 跳过');
+    } else {
+      await page.mouse.click(stockBatchPos.x, stockBatchPos.y);
+      await sleep(2500);
+      await page.screenshot({ path: 'debug-listing-step5b-1-stock-popup.png' }).catch(() => {});
+
+      // 这个库存弹窗和国家编辑里的同型，用同样的处理方式：radio → input → type 99 → OK
+      const stockForm = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
           if (getComputedStyle(d).display === 'none') continue;
-          const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
-          if (!title.includes('库存') && !title.includes('批量修改')) continue;
+          if (d.querySelector('.jx-tree')) continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('批量修改库存') && !text.includes('修改库存')) continue;
+          const rect = d.getBoundingClientRect();
+          if (rect.y < 0 || rect.width < 100) continue;
 
-          // 找到输入框填99
-          const inputs = d.querySelectorAll('input.jx-input__inner, input.el-input__inner');
-          for (const inp of inputs) {
-            if (inp.type === 'text' || inp.type === 'number' || !inp.type) {
-              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-              setter.call(inp, '99');
-              inp.dispatchEvent(new Event('input', { bubbles: true }));
+          // 找"newValue" radio
+          let radioPos = null;
+          for (const lab of d.querySelectorAll('label.jx-radio, label.el-radio, .jx-radio')) {
+            const lbText = (lab.textContent || '').trim();
+            const radioInput = lab.querySelector('input[type="radio"]');
+            const isNewValue = radioInput?.value === 'newValue' ||
+                               lbText.includes('统一') || lbText.includes('设置为');
+            if (!isNewValue) continue;
+            const r = lab.getBoundingClientRect();
+            radioPos = {
+              x: Math.round(r.x + 15),
+              y: Math.round(r.y + r.height / 2),
+              checked: lab.classList.contains('is-checked')
+            };
+            break;
+          }
+
+          // 找newValue radio 对应的 text input
+          let inputPos = null;
+          for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+            const lbText = (lab.textContent || '').trim();
+            const radioInput = lab.querySelector('input[type="radio"]');
+            if (!(radioInput?.value === 'newValue' || lbText.includes('统一') || lbText.includes('设置为'))) continue;
+            const txtInp = lab.querySelector('input[type="text"], input:not([type])');
+            if (!txtInp) continue;
+            const ir = txtInp.getBoundingClientRect();
+            inputPos = {
+              x: Math.round(ir.x + ir.width / 2),
+              y: Math.round(ir.y + ir.height / 2),
+              val: txtInp.value,
+              disabled: txtInp.disabled
+            };
+            break;
+          }
+          // 兜底：弹窗内第一个非radio text input
+          if (!inputPos) {
+            for (const inp of d.querySelectorAll('input')) {
+              if (['hidden','radio','checkbox'].includes(inp.type)) continue;
+              if (inp.classList.contains('jx-select__input')) continue;
+              const ir = inp.getBoundingClientRect();
+              if (ir.width < 30 || ir.y < 0) continue;
+              inputPos = { x: Math.round(ir.x + ir.width / 2), y: Math.round(ir.y + ir.height / 2), val: inp.value, disabled: inp.disabled };
               break;
             }
           }
 
-          // 点确定
-          for (const b of d.querySelectorAll('button')) {
-            if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+          // 找确定按钮
+          let okPos = null;
+          const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+          for (const b of (footer || d).querySelectorAll('button')) {
+            if ((b.textContent || '').trim() !== '确定' || b.offsetParent === null) continue;
+            const br = b.getBoundingClientRect();
+            if (br.y < 0) continue;
+            okPos = { x: Math.round(br.x + br.width / 2), y: Math.round(br.y + br.height / 2) };
+            break;
           }
+
+          return { radioPos, inputPos, okPos };
         }
+        return null;
       });
-      await sleep(2000);
-      console.log('[上品] 库存已设为99');
-      await checkForError(page, '库存设置');
+      console.log('[上品] 5b 库存弹窗定位:', JSON.stringify(stockForm));
+
+      if (stockForm && stockForm.inputPos && stockForm.okPos) {
+        // 5b.1 先点"统一将库存设置为"radio（如果未选中）
+        if (stockForm.radioPos && !stockForm.radioPos.checked) {
+          await page.mouse.click(stockForm.radioPos.x, stockForm.radioPos.y);
+          await sleep(500);
+          console.log('[上品] 5b.1 radio"统一将库存设置为"已点击');
+        }
+
+        // 5b.2 聚焦input并输入99
+        await page.mouse.click(stockForm.inputPos.x, stockForm.inputPos.y);
+        await sleep(400);
+        await page.keyboard.press('Control+A').catch(() => {});
+        await page.keyboard.press('Meta+A').catch(() => {});
+        await page.keyboard.press('Delete').catch(() => {});
+        await sleep(200);
+        await page.keyboard.type('99', { delay: 50 });
+        await sleep(500);
+        await page.keyboard.press('Tab').catch(() => {});
+        await sleep(500);
+
+        // 读回验证
+        const stockVal = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if (!(d.textContent || '').includes('修改库存')) continue;
+            for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+              const pt = (lab.textContent || '').trim();
+              const ri = lab.querySelector('input[type="radio"]');
+              if (!(ri?.value === 'newValue' || pt.includes('统一') || pt.includes('设置为'))) continue;
+              const inp = lab.querySelector('input[type="text"], input:not([type])');
+              if (inp) return inp.value;
+            }
+          }
+          return null;
+        });
+        console.log('[上品] 5b.2 库存读回:', stockVal);
+
+        // 兜底 setter
+        if (stockVal !== '99') {
+          console.log('[上品] 5b.2 keyboard.type未成功，改用setter强填');
+          await page.evaluate(() => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+              if (getComputedStyle(d).display === 'none') continue;
+              if (d.querySelector('.jx-tree')) continue;
+              if (!(d.textContent || '').includes('修改库存')) continue;
+              for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+                const pt = (lab.textContent || '').trim();
+                const ri = lab.querySelector('input[type="radio"]');
+                if (!(ri?.value === 'newValue' || pt.includes('统一') || pt.includes('设置为'))) continue;
+                const inp = lab.querySelector('input[type="text"], input:not([type])');
+                if (inp && !inp.disabled) {
+                  setter.call(inp, '99');
+                  inp.dispatchEvent(new Event('input', { bubbles: true }));
+                  inp.dispatchEvent(new Event('change', { bubbles: true }));
+                  inp.dispatchEvent(new Event('blur', { bubbles: true }));
+                  return;
+                }
+              }
+            }
+          });
+          await sleep(500);
+        }
+
+        await page.screenshot({ path: 'debug-listing-step5b-2-stock-filled.png' }).catch(() => {});
+
+        // 5b.3 点确定
+        await page.mouse.click(stockForm.okPos.x, stockForm.okPos.y);
+        await sleep(2500);
+
+        // 验证弹窗关闭
+        const stockDialogClosed = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if ((d.textContent || '').includes('批量修改库存')) return false;
+          }
+          return true;
+        });
+        if (stockDialogClosed) {
+          console.log('[上品] 5b.3 库存弹窗已关闭 ✓');
+        } else {
+          console.log('[上品] 5b.3 警告: 库存弹窗未关闭, 按ESC');
+          await page.keyboard.press('Escape');
+          await sleep(500);
+        }
+        await softCheckError(page, '5b-库存');
+      } else {
+        console.log('[上品] 5b 警告: 库存弹窗定位失败');
+      }
     }
 
-    await page.screenshot({ path: 'debug-listing-step5.png' }).catch(() => {});
+    await page.screenshot({ path: 'debug-listing-step5-final.png' }).catch(() => {});
 
     // ============ 步骤6：产品图片Tab（跳过logo消除，第二期） ============
     progress(5, '检查产品图片...(logo消除待第二期)');
