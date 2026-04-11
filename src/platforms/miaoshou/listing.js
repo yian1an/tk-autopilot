@@ -1275,8 +1275,13 @@ async function listOneProduct(page, productIndex) {
       await sleep(2500);
       await page.screenshot({ path: 'debug-listing-step5a-1-price-popup.png' }).catch(() => {});
 
-      // 探测"批量修改本地展示价"弹窗内的表单字段
-      const priceForm = await page.evaluate(() => {
+      // 探测弹窗：radio按钮(修改方式和保留小数)、倍数输入框、确定按钮
+      // 弹窗结构说明:
+      //   - 修改方式 是 radio group: "使用公式" / "直接修改" 等选项
+      //   - 保留小数 是 radio group: "0位" / "1位" / "2位" / ... 第2个是"2位"
+      //   - 倍数是 text input
+      const priceLocate = await page.evaluate(() => {
+        let dialog = null;
         for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
           if (getComputedStyle(d).display === 'none') continue;
           if (d.querySelector('.jx-tree')) continue;
@@ -1284,122 +1289,159 @@ async function listOneProduct(page, productIndex) {
           if (!text.includes('本地展示价') && !text.includes('批量修改')) continue;
           const rect = d.getBoundingClientRect();
           if (rect.y < 0 || rect.width < 200) continue;
+          dialog = d;
+          break;
+        }
+        if (!dialog) return { error: 'no-dialog' };
 
-          // 找每个form-item，记录label和相邻的select/input坐标
-          const fields = [];
-          for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item, [class*="form-item"]')) {
-            const label = fi.querySelector('label, .jx-form-item__label, .el-form-item__label');
-            const lbText = label ? (label.textContent || '').trim().slice(0, 20) : '';
-            const select = fi.querySelector('.jx-select, .el-select');
-            const input = fi.querySelector('input[type="text"]:not(.jx-select__input), input[type="number"], input:not([type])');
-            const f = { label: lbText };
-            if (select) {
-              const sr = select.getBoundingClientRect();
-              f.select = {
-                x: Math.round(sr.x + sr.width / 2),
-                y: Math.round(sr.y + sr.height / 2),
-                current: (select.querySelector('.jx-select__selected-label, .el-input__inner, input')?.value ||
-                          select.querySelector('.jx-select__selected-label, .el-input__inner')?.textContent || '').trim()
-              };
-            }
-            if (input) {
-              const ir = input.getBoundingClientRect();
-              f.input = {
-                x: Math.round(ir.x + ir.width / 2),
-                y: Math.round(ir.y + ir.height / 2),
-                val: input.value,
-                ph: input.placeholder || ''
-              };
-            }
-            if (f.select || f.input) fields.push(f);
+        // ---- 1. 找"使用公式"radio圆圈 ----
+        // 方法：在所有 label.jx-radio/el-radio 中找直接文字等于"使用公式"的
+        let formulaRadioPos = null;
+        for (const lab of dialog.querySelectorAll('label.jx-radio, label.el-radio, .jx-radio, .el-radio')) {
+          // 取label的own text（排除nested元素的文字）
+          const ownText = Array.from(lab.childNodes)
+            .filter(n => n.nodeType === 3 || (n.nodeType === 1 && !n.querySelector('*')))
+            .map(n => n.textContent.trim())
+            .join('').trim();
+          const fullText = (lab.textContent || '').trim();
+          if (fullText !== '使用公式' && !fullText.startsWith('使用公式')) continue;
+          // 点radio的小圆圈（左边第一个span.jx-radio__input位置或label左边）
+          const radioIcon = lab.querySelector('.jx-radio__input, .el-radio__input, .jx-radio__inner, .el-radio__inner');
+          const target = radioIcon || lab;
+          const r = target.getBoundingClientRect();
+          if (r.y < 0) continue;
+          formulaRadioPos = {
+            x: Math.round(r.x + r.width / 2),
+            y: Math.round(r.y + r.height / 2),
+            checked: lab.classList.contains('is-checked')
+          };
+          break;
+        }
+
+        // ---- 2. 找保留小数的所有radio，第二个是"2位" ----
+        // 先找"保留小数" form-item
+        let decimalRadios = [];
+        for (const fi of dialog.querySelectorAll('.jx-form-item, .el-form-item, [class*="form-item"]')) {
+          const lbText = (fi.querySelector('.jx-form-item__label, label, .el-form-item__label')?.textContent || '').trim();
+          if (!lbText.includes('保留') && !lbText.includes('小数')) continue;
+          for (const lab of fi.querySelectorAll('label.jx-radio, label.el-radio, .jx-radio, .el-radio')) {
+            const icon = lab.querySelector('.jx-radio__input, .el-radio__input, .jx-radio__inner, .el-radio__inner');
+            const tgt = icon || lab;
+            const r = tgt.getBoundingClientRect();
+            if (r.y < 0) continue;
+            decimalRadios.push({
+              text: (lab.textContent || '').trim(),
+              x: Math.round(r.x + r.width / 2),
+              y: Math.round(r.y + r.height / 2),
+              checked: lab.classList.contains('is-checked')
+            });
           }
+          break; // 只处理第一个匹配的form-item
+        }
 
-          // 找确定按钮
-          let okPos = null;
-          const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
-          for (const b of (footer || d).querySelectorAll('button')) {
-            if ((b.textContent || '').trim() !== '确定' || b.offsetParent === null) continue;
-            const br = b.getBoundingClientRect();
-            if (br.y < 0) continue;
-            okPos = { x: Math.round(br.x + br.width / 2), y: Math.round(br.y + br.height / 2) };
+        // ---- 3. 找倍数输入框 ----
+        let multiInputPos = null;
+        for (const fi of dialog.querySelectorAll('.jx-form-item, .el-form-item, [class*="form-item"]')) {
+          const lbText = (fi.querySelector('.jx-form-item__label, label, .el-form-item__label')?.textContent || '').trim();
+          const hasLabel = lbText.includes('倍数') || lbText.includes('系数');
+          // 或全局找 placeholder 含"倍数"的
+          for (const inp of fi.querySelectorAll('input')) {
+            if (['hidden','radio','checkbox'].includes(inp.type)) continue;
+            if (inp.classList.contains('jx-select__input')) continue;
+            const phMatch = (inp.placeholder || '').includes('倍') || (inp.placeholder || '').includes('系数');
+            if (!hasLabel && !phMatch) continue;
+            const ir = inp.getBoundingClientRect();
+            if (ir.y < 0 || ir.width < 20) continue;
+            multiInputPos = {
+              x: Math.round(ir.x + ir.width / 2),
+              y: Math.round(ir.y + ir.height / 2),
+              ph: inp.placeholder,
+              val: inp.value
+            };
             break;
           }
-
-          return { fields, okPos };
+          if (multiInputPos) break;
         }
-        return null;
-      });
-      console.log('[上品] 5a 价格弹窗字段:', JSON.stringify(priceForm));
 
-      if (priceForm && priceForm.okPos) {
-        // ---- 5a.1 修改方式 = 使用公式 ----
-        const modeField = priceForm.fields.find(f => f.label.includes('修改方式'));
-        if (modeField && modeField.select) {
-          await page.mouse.click(modeField.select.x, modeField.select.y);
-          await sleep(1200);
-          // 点"使用公式"选项
-          const formulaClicked = await page.evaluate(() => {
-            for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
-              if (getComputedStyle(dd).display === 'none') continue;
-              for (const it of dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li')) {
-                const t = (it.textContent || '').trim();
-                if (t === '使用公式' || t.includes('使用公式')) {
-                  const r = it.getBoundingClientRect();
-                  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text: t };
-                }
-              }
-            }
-            return null;
-          });
-          if (formulaClicked) {
-            await page.mouse.click(formulaClicked.x, formulaClicked.y);
-            await sleep(1000);
-            console.log('[上品] 5a.1 修改方式 → 使用公式 ✓');
+        // ---- 4. 找确定按钮 ----
+        let okPos = null;
+        const footer = dialog.querySelector('.el-dialog__footer, .jx-dialog__footer');
+        for (const b of (footer || dialog).querySelectorAll('button')) {
+          if ((b.textContent || '').trim() !== '确定') continue;
+          if (b.offsetParent === null || b.disabled) continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0) continue;
+          okPos = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+          break;
+        }
+
+        return { formulaRadioPos, decimalRadios, multiInputPos, okPos };
+      });
+      console.log('[上品] 5a 弹窗定位:', JSON.stringify(priceLocate));
+
+      if (priceLocate.error) {
+        console.log('[上品] 5a 警告: 价格弹窗未找到, 跳过');
+      } else if (!priceLocate.okPos) {
+        console.log('[上品] 5a 警告: 确定按钮未找到, 跳过');
+      } else {
+        // ---- 5a.1 点"使用公式"radio ----
+        if (priceLocate.formulaRadioPos) {
+          if (priceLocate.formulaRadioPos.checked) {
+            console.log('[上品] 5a.1 "使用公式"已选中');
           } else {
-            console.log('[上品] 5a.1 警告: 使用公式选项未找到（可能默认已选）');
-            await page.keyboard.press('Escape').catch(() => {});
+            await page.mouse.click(priceLocate.formulaRadioPos.x, priceLocate.formulaRadioPos.y);
+            await sleep(800);
+            console.log('[上品] 5a.1 点击"使用公式"radio at', JSON.stringify(priceLocate.formulaRadioPos));
           }
+        } else {
+          console.log('[上品] 5a.1 警告: "使用公式"radio未找到');
         }
 
         await sleep(500);
 
         // ---- 5a.2 倍数 = 1.8 ----
-        // 重新读 form 字段，因为切了下拉后字段可能多/变
-        const priceFormAfter = await page.evaluate(() => {
+        // 可能 radio 切换后 DOM 重新渲染，倍数输入框位置变了，重新定位
+        const multiAfter = await page.evaluate(() => {
           for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
             if (getComputedStyle(d).display === 'none') continue;
             if (d.querySelector('.jx-tree')) continue;
             if (!(d.textContent || '').includes('本地展示价') && !(d.textContent || '').includes('批量修改')) continue;
-            const rect = d.getBoundingClientRect();
-            if (rect.y < 0) continue;
-
-            const fields = [];
-            for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item')) {
-              const label = fi.querySelector('label, .jx-form-item__label');
-              const lbText = label ? (label.textContent || '').trim().slice(0, 20) : '';
-              const inp = fi.querySelector('input[type="text"]:not(.jx-select__input), input[type="number"], input:not([type])');
-              if (inp) {
+            // 遍历form-item找含"倍数"/"系数"的
+            for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item, [class*="form-item"]')) {
+              const lbText = (fi.querySelector('.jx-form-item__label, label')?.textContent || '').trim();
+              const hasLabel = lbText.includes('倍数') || lbText.includes('系数');
+              for (const inp of fi.querySelectorAll('input')) {
+                if (['hidden','radio','checkbox'].includes(inp.type)) continue;
+                if (inp.classList.contains('jx-select__input')) continue;
+                const phMatch = (inp.placeholder || '').includes('倍') || (inp.placeholder || '').includes('系数');
+                if (!hasLabel && !phMatch) continue;
                 const ir = inp.getBoundingClientRect();
-                if (ir.width < 20) continue;
-                fields.push({
-                  label: lbText,
+                if (ir.y < 0 || ir.width < 20) continue;
+                return {
                   x: Math.round(ir.x + ir.width / 2),
                   y: Math.round(ir.y + ir.height / 2),
-                  ph: inp.placeholder || '',
                   val: inp.value
-                });
+                };
               }
             }
-            return fields;
+            // 兜底：任意非select非radio的文字输入
+            for (const inp of d.querySelectorAll('input')) {
+              if (['hidden','radio','checkbox'].includes(inp.type)) continue;
+              if (inp.classList.contains('jx-select__input')) continue;
+              const ir = inp.getBoundingClientRect();
+              if (ir.y < 0 || ir.width < 20) continue;
+              return {
+                x: Math.round(ir.x + ir.width / 2),
+                y: Math.round(ir.y + ir.height / 2),
+                val: inp.value
+              };
+            }
           }
-          return [];
+          return null;
         });
-        // 找"倍数"输入框 — label含"倍数"或placeholder含"倍数"
-        const multiField = priceFormAfter.find(f => f.label.includes('倍数')) ||
-                           priceFormAfter.find(f => f.ph.includes('倍数')) ||
-                           priceFormAfter.find(f => f.label.includes('系数'));
-        if (multiField) {
-          await page.mouse.click(multiField.x, multiField.y);
+
+        if (multiAfter) {
+          await page.mouse.click(multiAfter.x, multiAfter.y);
           await sleep(300);
           await page.keyboard.press('Control+A').catch(() => {});
           await page.keyboard.press('Meta+A').catch(() => {});
@@ -1409,62 +1451,77 @@ async function listOneProduct(page, productIndex) {
           await sleep(300);
           await page.keyboard.press('Tab').catch(() => {});
           await sleep(500);
-          console.log('[上品] 5a.2 倍数 → 1.8 ✓');
+          console.log('[上品] 5a.2 倍数 → 1.8 (at', multiAfter.x + ',' + multiAfter.y + ')');
         } else {
-          console.log('[上品] 5a.2 警告: 倍数输入框未找到, fields:', JSON.stringify(priceFormAfter));
+          console.log('[上品] 5a.2 警告: 倍数输入框未找到');
         }
 
-        // ---- 5a.3 保留小数 = 2位 ----
-        const decimalDropdown = await page.evaluate(() => {
+        // ---- 5a.3 点保留小数的第二个radio（2位）----
+        // 重新定位（radio可能已重绘）
+        const decimalRadiosAfter = await page.evaluate(() => {
           for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
             if (getComputedStyle(d).display === 'none') continue;
             if (d.querySelector('.jx-tree')) continue;
             if (!(d.textContent || '').includes('本地展示价') && !(d.textContent || '').includes('批量修改')) continue;
             for (const fi of d.querySelectorAll('.jx-form-item, .el-form-item')) {
-              const label = fi.querySelector('label, .jx-form-item__label');
-              const lbText = label ? (label.textContent || '').trim() : '';
+              const lbText = (fi.querySelector('.jx-form-item__label, label')?.textContent || '').trim();
               if (!lbText.includes('保留') && !lbText.includes('小数')) continue;
-              const sel = fi.querySelector('.jx-select, .el-select');
-              if (sel) {
-                const r = sel.getBoundingClientRect();
-                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), label: lbText };
+              const arr = [];
+              for (const lab of fi.querySelectorAll('label.jx-radio, label.el-radio, .jx-radio, .el-radio')) {
+                const r = lab.getBoundingClientRect();
+                if (r.y < 0) continue;
+                arr.push({
+                  text: (lab.textContent || '').trim(),
+                  x: Math.round(r.x + r.width / 2),
+                  y: Math.round(r.y + r.height / 2),
+                  checked: lab.classList.contains('is-checked')
+                });
               }
+              return arr;
             }
           }
-          return null;
+          return [];
         });
-        if (decimalDropdown) {
-          await page.mouse.click(decimalDropdown.x, decimalDropdown.y);
-          await sleep(1000);
-          const decimalOption = await page.evaluate(() => {
-            for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
-              if (getComputedStyle(dd).display === 'none') continue;
-              for (const it of dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li')) {
-                const t = (it.textContent || '').trim();
-                if (t.includes('2位') || t === '保留2位小数' || t === '2') {
-                  const r = it.getBoundingClientRect();
-                  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-                }
-              }
-            }
-            return null;
-          });
-          if (decimalOption) {
-            await page.mouse.click(decimalOption.x, decimalOption.y);
-            await sleep(1000);
-            console.log('[上品] 5a.3 保留小数 → 2位 ✓');
+        console.log('[上品] 5a.3 保留小数radios:', JSON.stringify(decimalRadiosAfter));
+
+        // 优先按文字找"2位"，否则按位置取第2个
+        let target2 = decimalRadiosAfter.find(r => r.text.includes('2位') || r.text === '2') ||
+                       decimalRadiosAfter[1]; // 第2个
+        if (target2) {
+          if (target2.checked) {
+            console.log('[上品] 5a.3 "2位小数"已选中');
           } else {
-            console.log('[上品] 5a.3 警告: 2位小数选项未找到');
-            await page.keyboard.press('Escape').catch(() => {});
+            await page.mouse.click(target2.x, target2.y);
+            await sleep(800);
+            console.log('[上品] 5a.3 点击保留2位小数 at', target2.x + ',' + target2.y, '(text=' + target2.text + ')');
           }
         } else {
-          console.log('[上品] 5a.3 警告: 保留小数下拉未找到');
+          console.log('[上品] 5a.3 警告: 保留小数radio未找到, 共找到', decimalRadiosAfter.length, '个');
         }
 
         await page.screenshot({ path: 'debug-listing-step5a-2-price-filled.png' }).catch(() => {});
 
         // ---- 5a.4 点确定 ----
-        await page.mouse.click(priceForm.okPos.x, priceForm.okPos.y);
+        // 重新定位确定按钮（有些弹窗在选择radio后按钮位置会变）
+        const okAfter = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if (!(d.textContent || '').includes('本地展示价') && !(d.textContent || '').includes('批量修改')) continue;
+            const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+            for (const b of (footer || d).querySelectorAll('button')) {
+              if ((b.textContent || '').trim() !== '确定') continue;
+              if (b.disabled || b.offsetParent === null) continue;
+              const r = b.getBoundingClientRect();
+              if (r.y < 0) continue;
+              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+            }
+          }
+          return null;
+        });
+        const okPos = okAfter || priceLocate.okPos;
+        await page.mouse.click(okPos.x, okPos.y);
+        console.log('[上品] 5a.4 点击确定 at', JSON.stringify(okPos));
         await sleep(2500);
 
         // 验证弹窗已关闭
@@ -1473,20 +1530,20 @@ async function listOneProduct(page, productIndex) {
             if (getComputedStyle(d).display === 'none') continue;
             if (d.querySelector('.jx-tree')) continue;
             const t = (d.textContent || '').trim();
-            if (t.includes('批量修改本地展示价') || (t.includes('本地展示价') && t.includes('修改方式'))) return false;
+            if (t.includes('批量修改本地展示价') || (t.includes('本地展示价') && t.includes('使用公式'))) return false;
           }
           return true;
         });
         if (priceDialogClosed) {
           console.log('[上品] 5a.4 价格弹窗已关闭 ✓');
         } else {
-          console.log('[上品] 5a.4 警告: 价格弹窗未关闭, 按ESC');
+          console.log('[上品] 5a.4 警告: 价格弹窗未关闭, 按ESC放弃');
+          await page.keyboard.press('Escape');
+          await sleep(500);
           await page.keyboard.press('Escape');
           await sleep(500);
         }
         await softCheckError(page, '5a-本地展示价');
-      } else {
-        console.log('[上品] 5a 警告: 价格弹窗未找到确定按钮, 跳过');
       }
     }
 
