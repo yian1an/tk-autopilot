@@ -400,37 +400,63 @@ async function setCountryStock99(page) {
     await sleep(2500);
     await page.screenshot({ path: `debug-listing-country-${i}-4-stock-dialog.png` }).catch(() => {});
 
-    // "批量修改库存" 弹窗定位 —— 找弹窗内可输入框和确定按钮的精确坐标
-    // 关键：不在evaluate里直接设值/点击（Vue v-model不响应），而是返回坐标让playwright
-    // 用真实鼠标/键盘事件操作（Vue完整监听）
+    // "批量修改库存" 弹窗定位 —— 找radio、input和确定按钮的精确坐标
+    // 重要：弹窗有3个radio（统一设置为/增加/减少），每个对应一个text input
+    // 必须先点对应radio激活，相邻input才从disabled变为可输入
     const stockDialogPos = await page.evaluate(() => {
-      // 找标题含"批量修改库存"的弹窗（el-dialog或jx-dialog），排除国家编辑弹窗
       const candidates = document.querySelectorAll('.el-dialog, .jx-dialog');
       for (const d of candidates) {
         if (getComputedStyle(d).display === 'none') continue;
-        if (d.querySelector('.jx-tree')) continue; // 国家编辑弹窗
+        if (d.querySelector('.jx-tree')) continue;
         const text = (d.textContent || '').trim();
         if (!text.includes('批量修改库存') && !text.includes('修改库存')) continue;
         const rect = d.getBoundingClientRect();
         if (rect.y < 0 || rect.x < 0 || rect.width < 100) continue;
 
-        // 找第一个可见、可输入的文本/数字框
-        let inputPos = null;
-        for (const inp of d.querySelectorAll('input')) {
-          if (['hidden','radio','checkbox'].includes(inp.type)) continue;
-          const ir = inp.getBoundingClientRect();
-          if (ir.y < 0 || ir.width < 30) continue;
-          // 排除下拉搜索框等（通常是小的select input）
-          if (inp.classList.contains('jx-select__input')) continue;
-          inputPos = {
-            x: Math.round(ir.x + ir.width / 2),
-            y: Math.round(ir.y + ir.height / 2),
-            w: Math.round(ir.width),
-            cls: inp.className?.toString().slice(0, 60) || '',
-            currentVal: inp.value
+        // 找"newValue" radio的可见 label/span 位置（而不是隐藏的<input type=radio>）
+        let radioPos = null;
+        for (const lab of d.querySelectorAll('label.jx-radio, label.el-radio, .jx-radio, .el-radio')) {
+          // 匹配"统一"或"设置为"或包含radio input value=newValue
+          const labText = (lab.textContent || '').trim();
+          const radioInput = lab.querySelector('input[type="radio"]');
+          const isNewValue = radioInput?.value === 'newValue' ||
+                             labText.includes('统一') || labText.includes('设置为');
+          if (!isNewValue) continue;
+          const r = lab.getBoundingClientRect();
+          if (r.y < 0 || r.width < 20) continue;
+          radioPos = {
+            // 点label的左上区域，避免点到内部的input反而被遮住
+            x: Math.round(r.x + 15),
+            y: Math.round(r.y + r.height / 2),
+            checked: lab.classList.contains('is-checked')
           };
           break;
         }
+
+        // 找所有可见的 type=text input，带上位置、父radio label
+        const allInputs = [];
+        for (const inp of d.querySelectorAll('input')) {
+          if (['hidden','radio','checkbox'].includes(inp.type)) continue;
+          if (inp.classList.contains('jx-select__input')) continue;
+          const ir = inp.getBoundingClientRect();
+          if (ir.y < 0 || ir.width < 20) continue;
+          // 检查是否在"newValue" radio的label里
+          const parentLabel = inp.closest('label.jx-radio, label.el-radio, .jx-radio, .el-radio');
+          const parentText = parentLabel ? (parentLabel.textContent || '').trim() : '';
+          const inNewValueRadio = parentLabel?.querySelector('input[type="radio"]')?.value === 'newValue' ||
+                                  parentText.includes('统一') || parentText.includes('设置为');
+          allInputs.push({
+            x: Math.round(ir.x + ir.width / 2),
+            y: Math.round(ir.y + ir.height / 2),
+            w: Math.round(ir.width),
+            val: inp.value,
+            disabled: inp.disabled,
+            cls: inp.className?.toString().slice(0, 60) || '',
+            inNewValueRadio
+          });
+        }
+        // 优先选择在 newValue radio 内的
+        const inputPos = allInputs.find(i => i.inNewValueRadio) || allInputs[0] || null;
 
         // 找确定按钮
         let okPos = null;
@@ -450,7 +476,7 @@ async function setCountryStock99(page) {
 
         return {
           dialogCls: d.className?.toString().slice(0, 80) || '',
-          inputPos, okPos
+          radioPos, inputPos, okPos, allInputs
         };
       }
       return null;
@@ -458,14 +484,44 @@ async function setCountryStock99(page) {
     console.log('[上品] 库存弹窗定位:', JSON.stringify(stockDialogPos));
 
     if (stockDialogPos && stockDialogPos.inputPos && stockDialogPos.okPos) {
-      // 关键：如果输入框本来就是99，Vue会检测到"值未变化"，点确定不关弹窗
-      // 所以需要先输入一个不同的值（98），再改为99，确保Vue的dirty flag被标记
-      const currentVal = stockDialogPos.inputPos.currentVal;
+      // ---- 关键步骤：先点 "统一将库存设置为" radio，激活对应input ----
+      if (stockDialogPos.radioPos && !stockDialogPos.radioPos.checked) {
+        console.log('[上品] 先点击"统一将库存设置为"radio:', JSON.stringify(stockDialogPos.radioPos));
+        await page.mouse.click(stockDialogPos.radioPos.x, stockDialogPos.radioPos.y);
+        await sleep(500);
+      }
+
+      // 重新读取input的disabled状态，确认radio选中后input启用了
+      const inputEnabled = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          if (d.querySelector('.jx-tree')) continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('修改库存')) continue;
+          // 找第一个在statement"newValue"下的 text input
+          for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+            const parentText = (lab.textContent || '').trim();
+            const radioInput = lab.querySelector('input[type="radio"]');
+            if (!(radioInput?.value === 'newValue' || parentText.includes('统一') || parentText.includes('设置为'))) continue;
+            const txtInp = lab.querySelector('input[type="text"], input:not([type])');
+            if (txtInp) return { disabled: txtInp.disabled, val: txtInp.value };
+          }
+          // 兜底
+          for (const inp of d.querySelectorAll('input[type="text"], input:not([type])')) {
+            if (inp.classList.contains('jx-select__input')) continue;
+            return { disabled: inp.disabled, val: inp.value };
+          }
+        }
+        return null;
+      });
+      console.log('[上品] radio点击后 input 状态:', JSON.stringify(inputEnabled));
+
+      const currentVal = stockDialogPos.inputPos.val || '';
       console.log('[上品] 库存输入框当前值:', currentVal);
 
       // 真实鼠标点击聚焦输入框
       await page.mouse.click(stockDialogPos.inputPos.x, stockDialogPos.inputPos.y);
-      await sleep(300);
+      await sleep(400);
 
       // 清空已有值
       await page.keyboard.press('Control+A').catch(() => {});
@@ -492,6 +548,54 @@ async function setCountryStock99(page) {
       // Tab触发 blur → 表单验证运行 → 确定按钮启用
       await page.keyboard.press('Tab').catch(() => {});
       await sleep(500);
+
+      // ---- 验证99是否真的填进去了 ----
+      const afterTypeVal = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          if (d.querySelector('.jx-tree')) continue;
+          if (!(d.textContent || '').includes('修改库存')) continue;
+          // 找 newValue radio 下的 text input
+          for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+            const pText = (lab.textContent || '').trim();
+            const r = lab.querySelector('input[type="radio"]');
+            if (!(r?.value === 'newValue' || pText.includes('统一') || pText.includes('设置为'))) continue;
+            const txtInp = lab.querySelector('input[type="text"], input:not([type])');
+            if (txtInp) return { val: txtInp.value, disabled: txtInp.disabled };
+          }
+        }
+        return null;
+      });
+      console.log('[上品] 输入99后读回:', JSON.stringify(afterTypeVal));
+
+      // 如果还是空值，说明keyboard.type没落到正确的input
+      // 兜底方案：用 setter + dispatchEvent 强填
+      if (!afterTypeVal || afterTypeVal.val !== '99') {
+        console.log('[上品] keyboard.type未成功，改用setter强填');
+        await page.evaluate(() => {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            if (!(d.textContent || '').includes('修改库存')) continue;
+            for (const lab of d.querySelectorAll('label.jx-radio, .jx-radio')) {
+              const pText = (lab.textContent || '').trim();
+              const r = lab.querySelector('input[type="radio"]');
+              if (!(r?.value === 'newValue' || pText.includes('统一') || pText.includes('设置为'))) continue;
+              const txtInp = lab.querySelector('input[type="text"], input:not([type])');
+              if (txtInp && !txtInp.disabled) {
+                setter.call(txtInp, '99');
+                txtInp.dispatchEvent(new Event('input', { bubbles: true }));
+                txtInp.dispatchEvent(new Event('change', { bubbles: true }));
+                txtInp.dispatchEvent(new Event('blur', { bubbles: true }));
+                return;
+              }
+            }
+          }
+        });
+        await sleep(500);
+      }
+
       await page.screenshot({ path: `debug-listing-country-${i}-4b-stock-filled.png` }).catch(() => {});
 
       // 诊断：验证前——打印所有input的当前值和OK按钮disabled状态
