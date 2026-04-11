@@ -1575,7 +1575,7 @@ function pollMiaoshouListingProgress() {
         }
       }
     } catch { /* ignore */ }
-  }, 2000);
+  }, 700);
 }
 
 function renderListingContent(container) {

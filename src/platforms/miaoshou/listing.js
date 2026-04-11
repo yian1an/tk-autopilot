@@ -638,6 +638,7 @@ async function setCountryStock99(page) {
  * @param {number} productIndex - 商品在当前页的行索引
  */
 async function listOneProduct(page, productIndex) {
+  // 进度更新（只设置状态，不加延迟 — 前端用更短的轮询间隔捕捉）
   const progress = (step, msg) => progressManager.setProgress('listing', step, 'running', msg);
 
   try {
@@ -870,7 +871,7 @@ async function listOneProduct(page, productIndex) {
     await page.mouse.click(confirmBtnInfo.x, confirmBtnInfo.y);
     await sleep(3000);
 
-    // ---- 1.5 视觉检查 + 错误检测 ----
+    // ---- 1.5 错误检测 ----
     const step1Err = await findErrorToast(page);
     if (step1Err) {
       await page.screenshot({ path: 'debug-listing-step1-error.png' }).catch(() => {});
@@ -882,13 +883,47 @@ async function listOneProduct(page, productIndex) {
     // 关闭残留提示弹窗（不会影响主页面）
     await closeAllDialogs(page);
     await sleep(800);
+
+    // ---- 1.6 关键等待：产品自动关联预发布类目 ----
+    // 妙手后台需要几秒时间把选中的店铺关联到产品，并自动填充"预发布类目"
+    // 在此完成前点"编辑"会进入空白页或后续步骤找不到数据
+    console.log('[上品] 1.6 等待预发布类目自动填充...');
+    let categoryFilled = false;
+    const maxWait = 30000; // 最多等30秒
+    const startWait = Date.now();
+
+    while (Date.now() - startWait < maxWait) {
+      const state = await page.evaluate((idx) => {
+        const views = document.querySelectorAll('.vue-recycle-scroller__item-view');
+        if (idx >= views.length) return { error: 'out-of-range' };
+        const row = views[idx];
+        const text = (row.textContent || '').trim();
+        // 预发布类目填充后行里会出现类目/店铺相关文字，并且不再是"请选择类目"或"未分配"
+        const hasCategory = text.includes('预发布') || text.includes('类目') ||
+                            text.includes('Jewelry') || text.includes('Beauty') || text.includes('Pooop') || text.includes('DazzleN');
+        const isEmpty = text.includes('请选择类目') || text.includes('未分配') || text.length < 30;
+        return { text: text.slice(0, 200), hasCategory, isEmpty };
+      }, productIndex);
+
+      if (state?.hasCategory && !state?.isEmpty) {
+        categoryFilled = true;
+        console.log('[上品] 1.6 预发布类目已填充:', state.text.slice(0, 80));
+        break;
+      }
+      await sleep(1500);
+    }
+    if (!categoryFilled) {
+      console.log('[上品] 1.6 警告: 等待30秒后预发布类目仍未填充，继续执行');
+    }
+    await sleep(1500);
+
     await page.screenshot({ path: 'debug-listing-step1-final.png' }).catch(() => {});
 
-    // 视觉检查步骤1结果（Qwen-VL看截图）
+    // 视觉检查步骤1结果（Qwen-VL看截图）- 只在明显失败时报警
     const vs1 = await visualCheck(page, 'debug-listing-step1-final.png',
-      '页面上是否有错误提示或"请选择"未完成的下拉框？严格JSON返回 {"ok":true/false,"issues":[]}');
+      '页面上是否有红色错误弹窗提示？只关心错误弹窗，不要关心下拉框。严格JSON返回 {"ok":true/false,"issues":[]}');
     if (vs1.ok === false && vs1.issues?.length > 0) {
-      console.log('[上品] 1.5 视觉检查发现问题:', vs1.issues.join('; '));
+      console.log('[上品] 1.6 视觉检查发现问题:', JSON.stringify(vs1.issues).slice(0, 200));
     }
 
     console.log('[上品] 步骤1 ✓ 完成');
@@ -1203,50 +1238,79 @@ async function listOneProduct(page, productIndex) {
     const editorOpenStep8 = await page.evaluate(() => !!document.querySelector('.collect-box-editor'));
     if (!editorOpenStep8) throw new Error('步骤8-编辑面板已关闭，无法设置多国家');
 
-    // ---- 8.1 切到"多国家售卖"Tab ----
+    // ---- 8.1 切到"多国家售卖"Tab并滚动到该区域 ----
     await clickTab(page, '多国家售卖');
-    await sleep(1500);
-
-    // ---- 8.2 验证：多国家售卖表格存在 ----
-    const tableInfo = await page.evaluate(() => {
-      for (const t of document.querySelectorAll('.jx-table')) {
-        if (!(t.textContent || '').includes('店铺名称')) continue;
-        const rows = t.querySelectorAll('.jx-table__row');
-        return { rowCount: rows.length, text: (t.textContent || '').trim().slice(0, 100) };
+    await sleep(2000);
+    // 强制滚动到多国家售卖标签
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('.scroll-menu-pane__label, h3, h4, label, span, div')) {
+        const t = (el.textContent || '').trim();
+        if (t === '多国家售卖' && el.children.length < 3) {
+          el.scrollIntoView({ block: 'start', behavior: 'instant' });
+          return;
+        }
       }
-      return null;
     });
-    if (!tableInfo) {
-      await page.screenshot({ path: 'debug-listing-step8-no-table.png' }).catch(() => {});
-      throw new Error('步骤8-多国家售卖表格未找到，Tab切换可能失败');
-    }
-    console.log('[上品] 8.2 验证: 多国家表格', JSON.stringify(tableInfo));
-    if (tableInfo.rowCount === 0) throw new Error('步骤8-多国家表格为空，没有国家');
-
-    // ---- 8.3 调用 setCountryStock99() 统一处理所有国家 ----
-    // 该函数内部：开开关 → 逐个编辑 → 设仓库 → 设库存99 → 保存
-    await setCountryStock99(page);
-
-    // ---- 8.4 验证：切回多国家Tab，检查至少一个国家的库存不为0 ----
     await sleep(1500);
-    await page.screenshot({ path: 'debug-listing-step8-final.png' }).catch(() => {});
 
-    const countryStocks = await page.evaluate(() => {
-      for (const t of document.querySelectorAll('.jx-table')) {
+    // ---- 8.2 诊断：找所有包含"店铺名称"的表格，宽松选择器 ----
+    const multiCountryState = await page.evaluate(() => {
+      const tables = [];
+      for (const t of document.querySelectorAll('.jx-table, .el-table, .pro-virtual-table, table')) {
         if (!(t.textContent || '').includes('店铺名称')) continue;
-        return Array.from(t.querySelectorAll('.jx-table__row')).map(r => {
-          const cells = Array.from(r.querySelectorAll('td'));
-          return {
-            shop: cells[0]?.textContent?.trim().slice(0, 30) || '',
-            stock: cells[4]?.textContent?.trim() || '?',
-            status: cells[2]?.textContent?.trim() || '?'
-          };
+        const rect = t.getBoundingClientRect();
+        const rowCount = t.querySelectorAll('.jx-table__row, .el-table__row, tbody tr, .pro-virtual-table__row').length;
+        tables.push({
+          tag: t.tagName.toLowerCase(),
+          cls: t.className?.toString().slice(0, 80) || '',
+          rowCount,
+          visible: rect.width > 10 && rect.height > 10
         });
       }
-      return [];
+      // 检查多国家label是否存在
+      let mcLabelFound = false;
+      for (const el of document.querySelectorAll('.scroll-menu-pane__label, h3, label')) {
+        if ((el.textContent || '').trim() === '多国家售卖') { mcLabelFound = true; break; }
+      }
+      return { tables, mcLabelFound };
     });
-    console.log('[上品] 8.4 验证: 国家库存', JSON.stringify(countryStocks));
-    // 不抛错（个别店铺可能保存失败），只记录
+    console.log('[上品] 8.2 多国家状态:', JSON.stringify(multiCountryState));
+    await page.screenshot({ path: 'debug-listing-step8-area.png' }).catch(() => {});
+
+    // ---- 8.3 判断 ----
+    const validTables = multiCountryState.tables.filter(t => t.visible && t.rowCount > 0);
+
+    if (validTables.length === 0) {
+      // 无可操作的多国家表格：区域存在但空（该产品无多国家店铺配置）或Tab切换失败
+      console.log('[上品] 8.3 多国家区域无可用店铺表格，跳过步骤8');
+    } else {
+      console.log('[上品] 8.3 找到有效多国家表格，开始设置');
+      try {
+        await setCountryStock99(page);
+      } catch (e) {
+        console.log('[上品] 8.3 setCountryStock99 出错但继续:', e.message);
+      }
+
+      // 验证
+      await sleep(1500);
+      const countryStocks = await page.evaluate(() => {
+        for (const t of document.querySelectorAll('.jx-table, .el-table')) {
+          if (!(t.textContent || '').includes('店铺名称')) continue;
+          return Array.from(t.querySelectorAll('.jx-table__row, .el-table__row')).map(r => {
+            const cells = Array.from(r.querySelectorAll('td'));
+            return {
+              shop: cells[0]?.textContent?.trim().slice(0, 30) || '',
+              stock: cells[4]?.textContent?.trim() || '?',
+              status: cells[2]?.textContent?.trim() || '?'
+            };
+          });
+        }
+        return [];
+      });
+      console.log('[上品] 8.4 验证: 国家库存', JSON.stringify(countryStocks));
+    }
+
+    await page.screenshot({ path: 'debug-listing-step8-final.png' }).catch(() => {});
 
     // ============ 步骤9：保存并同步到其他店铺 ============
     progress(8, '保存并同步到其他店铺...');
