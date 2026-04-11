@@ -343,27 +343,35 @@ async function setCountryStock99(page) {
     await sleep(1500);
     await page.screenshot({ path: `debug-listing-country-${i}-2-wh-dropdown.png` }).catch(() => {});
 
-    // 选择第一个选项（jx-select-dropdown__item）
-    const optionClicked = await page.evaluate(() => {
-      // 找最近出现的可见下拉菜单
+    // 定位第一个下拉选项坐标（不在evaluate里点击，而是用mouse.click）
+    const optionPos = await page.evaluate(() => {
       for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
         if (getComputedStyle(dd).display === 'none') continue;
         const rect = dd.getBoundingClientRect();
         if (rect.y < 0) continue;
-        // 找第一个可选项
         const items = dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li');
         for (const it of items) {
           if (it.classList.contains('is-disabled')) continue;
           const ir = it.getBoundingClientRect();
           if (ir.y < 0 || ir.width < 10) continue;
-          it.click();
-          return { clicked: true, text: (it.textContent || '').trim().slice(0, 30) };
+          return {
+            x: Math.round(ir.x + ir.width / 2),
+            y: Math.round(ir.y + ir.height / 2),
+            text: (it.textContent || '').trim().slice(0, 30)
+          };
         }
       }
-      return { error: 'no-dropdown-item' };
+      return null;
     });
-    console.log('[上品] 仓库选项:', JSON.stringify(optionClicked));
-    await sleep(1000);
+    console.log('[上品] 仓库选项定位:', JSON.stringify(optionPos));
+
+    if (optionPos) {
+      // 真实鼠标点击 —— Vue的change事件会正常触发
+      await page.mouse.click(optionPos.x, optionPos.y);
+      await sleep(1000);
+    } else {
+      console.log('[上品] 警告: 未找到仓库选项');
+    }
 
     // 点击"确定"
     if (whSelectPos.okX !== null) {
@@ -387,78 +395,127 @@ async function setCountryStock99(page) {
     await sleep(2500);
     await page.screenshot({ path: `debug-listing-country-${i}-4-stock-dialog.png` }).catch(() => {});
 
-    // "批量修改库存" 弹窗是 el-dialog（Vue teleport到body下）
-    // 找标题含"批量修改库存"或"修改库存"的 el-dialog
-    const filled = await page.evaluate(() => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      // 策略1: 标题精确匹配的 el-dialog
-      for (const d of document.querySelectorAll('.el-dialog')) {
+    // "批量修改库存" 弹窗定位 —— 找弹窗内可输入框和确定按钮的精确坐标
+    // 关键：不在evaluate里直接设值/点击（Vue v-model不响应），而是返回坐标让playwright
+    // 用真实鼠标/键盘事件操作（Vue完整监听）
+    const stockDialogPos = await page.evaluate(() => {
+      // 找标题含"批量修改库存"的弹窗（el-dialog或jx-dialog），排除国家编辑弹窗
+      const candidates = document.querySelectorAll('.el-dialog, .jx-dialog');
+      for (const d of candidates) {
         if (getComputedStyle(d).display === 'none') continue;
-        const title = (d.querySelector('.el-dialog__header')?.textContent || '').trim();
-        if (!title.includes('批量修改库存') && !title.includes('修改库存')) continue;
-        const rect = d.getBoundingClientRect();
-        if (rect.y < 0 || rect.x < 0) continue;
-        const body = d.querySelector('.el-dialog__body');
-        if (!body) continue;
-        for (const inp of body.querySelectorAll('input')) {
-          if (['hidden','radio','checkbox'].includes(inp.type)) continue;
-          const ir = inp.getBoundingClientRect();
-          if (ir.y < 0 || ir.width < 20) continue;
-          setter.call(inp, '99');
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-          const footer = d.querySelector('.el-dialog__footer');
-          if (footer) {
-            for (const b of footer.querySelectorAll('button')) {
-              if ((b.textContent || '').trim() === '确定') { b.click(); break; }
-            }
-          }
-          return { type: 'el-dialog-title', title };
-        }
-      }
-      // 策略2: jx-dialog（如果批量修改库存也是jx-dialog）
-      for (const d of document.querySelectorAll('.jx-dialog')) {
-        if (getComputedStyle(d).display === 'none') continue;
+        if (d.querySelector('.jx-tree')) continue; // 国家编辑弹窗
         const text = (d.textContent || '').trim();
         if (!text.includes('批量修改库存') && !text.includes('修改库存')) continue;
-        if (d.querySelector('.jx-tree')) continue; // 排除国家编辑弹窗
         const rect = d.getBoundingClientRect();
-        if (rect.y < 0) continue;
+        if (rect.y < 0 || rect.x < 0 || rect.width < 100) continue;
+
+        // 找第一个可见、可输入的文本/数字框
+        let inputPos = null;
         for (const inp of d.querySelectorAll('input')) {
           if (['hidden','radio','checkbox'].includes(inp.type)) continue;
           const ir = inp.getBoundingClientRect();
-          if (ir.y < 0 || ir.width < 20) continue;
-          setter.call(inp, '99');
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-          const footer = d.querySelector('.jx-dialog__footer');
-          if (footer) {
-            for (const b of footer.querySelectorAll('button')) {
-              if ((b.textContent || '').trim() === '确定') { b.click(); break; }
-            }
-          }
-          return { type: 'jx-dialog' };
+          if (ir.y < 0 || ir.width < 30) continue;
+          // 排除下拉搜索框等（通常是小的select input）
+          if (inp.classList.contains('jx-select__input')) continue;
+          inputPos = {
+            x: Math.round(ir.x + ir.width / 2),
+            y: Math.round(ir.y + ir.height / 2),
+            w: Math.round(ir.width),
+            cls: inp.className?.toString().slice(0, 60) || '',
+            currentVal: inp.value
+          };
+          break;
         }
+
+        // 找确定按钮
+        let okPos = null;
+        const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+        const btnSource = footer || d;
+        for (const b of btnSource.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() !== '确定') continue;
+          if (b.offsetParent === null) continue;
+          const br = b.getBoundingClientRect();
+          if (br.y < 0) continue;
+          okPos = {
+            x: Math.round(br.x + br.width / 2),
+            y: Math.round(br.y + br.height / 2)
+          };
+          break;
+        }
+
+        return {
+          dialogCls: d.className?.toString().slice(0, 80) || '',
+          inputPos, okPos
+        };
       }
       return null;
     });
-    console.log('[上品] 库存填99:', JSON.stringify(filled));
-    await sleep(3000);
+    console.log('[上品] 库存弹窗定位:', JSON.stringify(stockDialogPos));
+
+    if (stockDialogPos && stockDialogPos.inputPos && stockDialogPos.okPos) {
+      // 真实鼠标点击聚焦输入框
+      await page.mouse.click(stockDialogPos.inputPos.x, stockDialogPos.inputPos.y);
+      await sleep(300);
+      // 清空已有值（如果有）
+      await page.keyboard.press('Control+A').catch(() => {});
+      await page.keyboard.press('Meta+A').catch(() => {});
+      await page.keyboard.press('Delete').catch(() => {});
+      await sleep(200);
+      // 真实键盘输入 —— Vue的v-model会正常响应
+      await page.keyboard.type('99', { delay: 50 });
+      await sleep(500);
+      await page.screenshot({ path: `debug-listing-country-${i}-4b-stock-filled.png` }).catch(() => {});
+
+      // 真实鼠标点击确定按钮
+      await page.mouse.click(stockDialogPos.okPos.x, stockDialogPos.okPos.y);
+      await sleep(2500);
+      console.log('[上品] 库存填99 + 确定 (mouse/keyboard)');
+    } else {
+      console.log('[上品] 跳过库存设置: 弹窗定位失败');
+    }
+
     await page.screenshot({ path: `debug-listing-country-${i}-5-stock-done.png` }).catch(() => {});
+
+    // 验证弹窗已关闭；若没关，再按ESC兜底
+    const stockDialogStillOpen = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        if (d.querySelector('.jx-tree')) continue;
+        const text = (d.textContent || '').trim();
+        if (text.includes('批量修改库存') || text.includes('修改库存')) return true;
+      }
+      return false;
+    });
+    if (stockDialogStillOpen) {
+      console.log('[上品] 警告: 库存弹窗未关闭, 按ESC兜底');
+      await page.keyboard.press('Escape');
+      await sleep(1000);
+    }
 
     // ============ Step 3: 保存国家编辑弹窗 ============
     console.log('[上品] 国家', i, 'Step 3: 保存');
-    await page.evaluate(() => {
+    // 定位国家编辑弹窗的确定按钮坐标，用真实鼠标点击
+    const saveOkPos = await page.evaluate(() => {
       for (const d of document.querySelectorAll('.jx-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
         if (!d.querySelector('.jx-tree')) continue;
         const footer = d.querySelector('.jx-dialog__footer');
         if (!footer) continue;
         for (const b of footer.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+          if ((b.textContent || '').trim() !== '确定') continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
+      return null;
     });
+    if (saveOkPos) {
+      await page.mouse.click(saveOkPos.x, saveOkPos.y);
+      console.log('[上品] 国家', i, '保存确定已点击', saveOkPos);
+    } else {
+      console.log('[上品] 警告: 国家编辑弹窗确定按钮未找到');
+    }
     await sleep(3000);
     await page.screenshot({ path: `debug-listing-country-${i}-6-saved.png` }).catch(() => {});
 
