@@ -453,44 +453,146 @@ async function setCountryStock99(page) {
     console.log('[上品] 库存弹窗定位:', JSON.stringify(stockDialogPos));
 
     if (stockDialogPos && stockDialogPos.inputPos && stockDialogPos.okPos) {
+      // 关键：如果输入框本来就是99，Vue会检测到"值未变化"，点确定不关弹窗
+      // 所以需要先输入一个不同的值（98），再改为99，确保Vue的dirty flag被标记
+      const currentVal = stockDialogPos.inputPos.currentVal;
+      console.log('[上品] 库存输入框当前值:', currentVal);
+
       // 真实鼠标点击聚焦输入框
       await page.mouse.click(stockDialogPos.inputPos.x, stockDialogPos.inputPos.y);
       await sleep(300);
-      // 清空已有值（如果有）
+
+      // 清空已有值
       await page.keyboard.press('Control+A').catch(() => {});
       await page.keyboard.press('Meta+A').catch(() => {});
       await page.keyboard.press('Delete').catch(() => {});
       await sleep(200);
-      // 真实键盘输入 —— Vue的v-model会正常响应
-      await page.keyboard.type('99', { delay: 50 });
+
+      if (String(currentVal || '').trim() === '99') {
+        // 原值已是99：先输入98触发dirty，再改为99
+        console.log('[上品] 库存原值已是99，用98→99强制触发change');
+        await page.keyboard.type('98', { delay: 50 });
+        await sleep(300);
+        await page.keyboard.press('Control+A').catch(() => {});
+        await page.keyboard.press('Meta+A').catch(() => {});
+        await page.keyboard.press('Delete').catch(() => {});
+        await sleep(200);
+        await page.keyboard.type('99', { delay: 50 });
+      } else {
+        // 原值不是99：直接输入
+        await page.keyboard.type('99', { delay: 50 });
+      }
+
+      await sleep(300);
+      // Tab触发 blur → 表单验证运行 → 确定按钮启用
+      await page.keyboard.press('Tab').catch(() => {});
       await sleep(500);
       await page.screenshot({ path: `debug-listing-country-${i}-4b-stock-filled.png` }).catch(() => {});
 
-      // 真实鼠标点击确定按钮
+      // 诊断：验证前——打印所有input的当前值和OK按钮disabled状态
+      const preClick = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          if (d.querySelector('.jx-tree')) continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('批量修改库存') && !text.includes('修改库存')) continue;
+          const inputs = Array.from(d.querySelectorAll('input')).filter(i => i.type !== 'hidden' && i.offsetParent !== null).map(i => ({
+            type: i.type, val: i.value, cls: i.className?.slice(0, 40) || ''
+          }));
+          const okBtn = Array.from(d.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '确定');
+          return {
+            inputs,
+            okDisabled: okBtn ? okBtn.disabled : null,
+            okAriaDisabled: okBtn ? okBtn.getAttribute('aria-disabled') : null,
+            okCls: okBtn ? okBtn.className?.slice(0, 80) || '' : null
+          };
+        }
+        return null;
+      });
+      console.log('[上品] 确定前状态:', JSON.stringify(preClick));
+
+      // 真实鼠标点击确定按钮（第一次尝试）
       await page.mouse.click(stockDialogPos.okPos.x, stockDialogPos.okPos.y);
-      await sleep(2500);
-      console.log('[上品] 库存填99 + 确定 (mouse/keyboard)');
+      await sleep(2000);
+      console.log('[上品] 库存OK点击1 at', stockDialogPos.okPos);
+
+      // 检查弹窗是否已关闭
+      let stillOpen = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          if (d.querySelector('.jx-tree')) continue;
+          const text = (d.textContent || '').trim();
+          if (text.includes('批量修改库存') || text.includes('修改库存')) return true;
+        }
+        return false;
+      });
+
+      // 兜底1：按Enter键（许多表单支持Enter提交）
+      if (stillOpen) {
+        console.log('[上品] 弹窗未关，尝试Enter');
+        await page.mouse.click(stockDialogPos.inputPos.x, stockDialogPos.inputPos.y);
+        await sleep(200);
+        await page.keyboard.press('Enter');
+        await sleep(2000);
+        stillOpen = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            const text = (d.textContent || '').trim();
+            if (text.includes('批量修改库存') || text.includes('修改库存')) return true;
+          }
+          return false;
+        });
+      }
+
+      // 兜底2：重新定位OK按钮坐标再点一次（防止坐标过期）
+      if (stillOpen) {
+        console.log('[上品] 弹窗仍未关，重新定位OK再点');
+        const freshOkPos = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            const text = (d.textContent || '').trim();
+            if (!text.includes('批量修改库存') && !text.includes('修改库存')) continue;
+            const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+            const btnSource = footer || d;
+            for (const b of btnSource.querySelectorAll('button')) {
+              if ((b.textContent || '').trim() !== '确定') continue;
+              if (b.disabled || b.offsetParent === null) continue;
+              const r = b.getBoundingClientRect();
+              if (r.y < 0) continue;
+              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), disabled: false };
+            }
+          }
+          return null;
+        });
+        if (freshOkPos) {
+          await page.mouse.click(freshOkPos.x, freshOkPos.y);
+          await sleep(2500);
+          console.log('[上品] 库存OK点击2 at', freshOkPos);
+        }
+        stillOpen = await page.evaluate(() => {
+          for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+            if (getComputedStyle(d).display === 'none') continue;
+            if (d.querySelector('.jx-tree')) continue;
+            const text = (d.textContent || '').trim();
+            if (text.includes('批量修改库存') || text.includes('修改库存')) return true;
+          }
+          return false;
+        });
+      }
+
+      // 兜底3：ESC（万不得已，放弃这次设置）
+      if (stillOpen) {
+        console.log('[上品] 警告: 库存弹窗仍未关闭，按ESC放弃');
+        await page.keyboard.press('Escape');
+        await sleep(1000);
+      }
     } else {
-      console.log('[上品] 跳过库存设置: 弹窗定位失败');
+      console.log('[上品] 跳过库存设置: 弹窗定位失败', JSON.stringify(stockDialogPos));
     }
 
     await page.screenshot({ path: `debug-listing-country-${i}-5-stock-done.png` }).catch(() => {});
-
-    // 验证弹窗已关闭；若没关，再按ESC兜底
-    const stockDialogStillOpen = await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
-        if (getComputedStyle(d).display === 'none') continue;
-        if (d.querySelector('.jx-tree')) continue;
-        const text = (d.textContent || '').trim();
-        if (text.includes('批量修改库存') || text.includes('修改库存')) return true;
-      }
-      return false;
-    });
-    if (stockDialogStillOpen) {
-      console.log('[上品] 警告: 库存弹窗未关闭, 按ESC兜底');
-      await page.keyboard.press('Escape');
-      await sleep(1000);
-    }
 
     // ============ Step 3: 保存国家编辑弹窗 ============
     console.log('[上品] 国家', i, 'Step 3: 保存');
