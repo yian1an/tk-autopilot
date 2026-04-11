@@ -1168,22 +1168,35 @@ async function listOneProduct(page, productIndex) {
     if (currentTitle && currentTitle.length > 5) {
       const cleanedTitle = await cleanShopNameFromText(currentTitle);
       if (cleanedTitle !== currentTitle) {
-        await page.evaluate((newTitle) => {
-          const fis = document.querySelectorAll('.jx-form-item');
-          for (const fi of fis) {
+        // 找标题输入框的坐标，真实鼠标点击聚焦后用键盘清空重输
+        const titleInputPos = await page.evaluate(() => {
+          for (const fi of document.querySelectorAll('.jx-form-item')) {
             const label = fi.querySelector('.jx-form-item__label');
             if (!label || !(label.textContent || '').includes('产品标题')) continue;
             const input = fi.querySelector('input.jx-input__inner');
             if (!input) continue;
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-            setter.call(input, newTitle);
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            return;
+            const r = input.getBoundingClientRect();
+            if (r.y < 0) continue;
+            return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
           }
-        }, cleanedTitle);
-        productTitle = cleanedTitle;
+          return null;
+        });
+        if (titleInputPos) {
+          await page.mouse.click(titleInputPos.x, titleInputPos.y);
+          await sleep(200);
+          await page.keyboard.press('Control+A').catch(() => {});
+          await page.keyboard.press('Meta+A').catch(() => {});
+          await page.keyboard.press('Delete').catch(() => {});
+          await sleep(150);
+          await page.keyboard.type(cleanedTitle, { delay: 10 });
+          await sleep(300);
+          await page.keyboard.press('Tab').catch(() => {});
+          productTitle = cleanedTitle;
+          console.log('[上品] 标题已清理:', cleanedTitle.slice(0, 40));
+        } else {
+          console.log('[上品] 警告: 标题输入框坐标未找到, 跳过清理');
+        }
         await sleep(500);
-        console.log('[上品] 标题已清理');
       }
     }
 
@@ -1954,58 +1967,81 @@ async function listOneProduct(page, productIndex) {
     // ---- 9.2 验证：同步弹窗已打开 ----
     await assertDialogOpen(page, '同步', '步骤9-同步弹窗');
 
-    // 在"同步产品信息"弹窗中：两个"全选"都勾上，然后点"确定"
-    // 弹窗结构：上半"选择要同步的店铺" + 下半"选择要同步的信息"，每段有独立"全选"
-    const syncClickResult = await page.evaluate(() => {
-      // 找包含"同步"的最上层弹窗
+    // 在"同步产品信息"弹窗中：找所有精确文字="全选"的checkbox坐标 + 确定按钮坐标
+    const syncLocate = await page.evaluate(() => {
       let syncDialog = null;
       for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
         const text = (d.textContent || '').trim();
         if (!text.includes('同步产品信息') && !text.includes('同步到')) continue;
-        if (d.querySelector('.jx-tree')) continue; // 排除国家编辑弹窗
+        if (d.querySelector('.jx-tree')) continue;
         const rect = d.getBoundingClientRect();
         if (rect.y < 0 || rect.width < 200) continue;
         syncDialog = d;
       }
       if (!syncDialog) return { error: 'sync-dialog-not-found' };
 
-      // 点击所有含"全选"文字的checkbox（可能有多个）
-      const allCheckedBoxes = [];
-      for (const cb of syncDialog.querySelectorAll('.jx-checkbox, .el-checkbox, label')) {
-        const text = (cb.textContent || '').trim();
-        if (!text.includes('全选') && !text.includes('全部')) continue;
-        if (text.length > 20) continue; // 避免误选到整段文字
-        const wasChecked = cb.classList.contains('is-checked');
-        if (!wasChecked) cb.click();
-        allCheckedBoxes.push({ text: text.slice(0, 20), wasChecked });
+      // 精确文字 === "全选" 的label（排除"全部"Tab）
+      const checkboxPositions = [];
+      for (const el of syncDialog.querySelectorAll('label, span, div')) {
+        const ownText = Array.from(el.childNodes)
+          .filter(n => n.nodeType === 3)
+          .map(n => n.textContent.trim())
+          .join('').trim();
+        if (ownText !== '全选') continue;
+        const host = el.closest('label.jx-checkbox, label.el-checkbox, label');
+        if (!host) continue;
+        const r = host.getBoundingClientRect();
+        if (r.y < 0 || r.x < 0 || r.width < 10) continue;
+        checkboxPositions.push({
+          x: Math.round(r.x + 10),
+          y: Math.round(r.y + r.height / 2),
+          checked: host.classList.contains('is-checked')
+        });
       }
 
-      return { checkedCount: allCheckedBoxes.length, boxes: allCheckedBoxes };
+      // 确定按钮坐标
+      let okPos = null;
+      const footer = syncDialog.querySelector('.el-dialog__footer, .jx-dialog__footer');
+      const btnSource = footer || syncDialog;
+      for (const b of btnSource.querySelectorAll('button')) {
+        if ((b.textContent || '').trim() !== '确定') continue;
+        if (b.offsetParent === null || b.disabled) continue;
+        const r = b.getBoundingClientRect();
+        if (r.y < 0) continue;
+        okPos = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+        break;
+      }
+
+      return { checkboxPositions, okPos };
     });
-    console.log('[上品] 同步弹窗全选:', JSON.stringify(syncClickResult));
-    await sleep(1500);
+    console.log('[上品] 9.2 同步弹窗定位:', JSON.stringify(syncLocate));
+
+    if (syncLocate.error) throw new Error('步骤9-同步弹窗定位失败: ' + syncLocate.error);
+
+    // 真实鼠标点击每个全选checkbox
+    if (syncLocate.checkboxPositions.length === 0) {
+      console.log('[上品] 9.2 警告: 未找到"全选"checkbox');
+    } else {
+      for (let k = 0; k < syncLocate.checkboxPositions.length; k++) {
+        const cb = syncLocate.checkboxPositions[k];
+        if (cb.checked) {
+          console.log(`[上品] 9.2 全选[${k + 1}]已选中, 跳过`);
+          continue;
+        }
+        await page.mouse.click(cb.x, cb.y);
+        await sleep(500);
+        console.log(`[上品] 9.2 全选[${k + 1}] 点击 (${cb.x},${cb.y})`);
+      }
+    }
+    await sleep(1000);
     await page.screenshot({ path: 'debug-listing-step9-2-after-select-all.png' }).catch(() => {});
 
-    // 点确定
-    const syncConfirmed = await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
-        if (getComputedStyle(d).display === 'none') continue;
-        const text = (d.textContent || '').trim();
-        if (!text.includes('同步产品信息') && !text.includes('同步到')) continue;
-        if (d.querySelector('.jx-tree')) continue;
-        const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
-        const btns = footer ? footer.querySelectorAll('button') : d.querySelectorAll('button');
-        for (const b of btns) {
-          if ((b.textContent || '').trim() === '确定' && b.offsetParent !== null) {
-            b.click(); return 'clicked';
-          }
-        }
-      }
-      return 'no-dialog';
-    });
-    console.log('[上品] 同步确定:', syncConfirmed);
-    await sleep(6000); // 等同步完成（可能比较慢）
+    // 点确定（真实鼠标点击）
+    if (!syncLocate.okPos) throw new Error('步骤9-同步弹窗"确定"按钮未找到');
+    await page.mouse.click(syncLocate.okPos.x, syncLocate.okPos.y);
+    console.log('[上品] 9.2 同步确定 at', JSON.stringify(syncLocate.okPos));
+    await sleep(6000);
     await page.screenshot({ path: 'debug-listing-step9-3-after-confirm.png' }).catch(() => {});
 
     // 软检测错误，不抛出
@@ -2023,91 +2059,143 @@ async function listOneProduct(page, productIndex) {
     progress(9, '设置其他店铺...');
     console.log('[上品] 步骤10: 其他店铺');
 
-    // 切到店铺模式（展开左侧店铺列表）
-    await page.evaluate(() => {
+    // ---- 10.1 点击"店铺模式"（真实鼠标坐标） ----
+    const shopModePos = await page.evaluate(() => {
       for (const el of document.querySelectorAll('button, a, span, div')) {
-        if ((el.textContent || '').trim() === '店铺模式' && el.offsetParent !== null) { el.click(); return; }
+        if ((el.textContent || '').trim() !== '店铺模式') continue;
+        if (el.offsetParent === null) continue;
+        // 排除非按钮元素（比如纯文本div）
+        const r = el.getBoundingClientRect();
+        if (r.y < 0 || r.width < 10 || r.height < 10) continue;
+        // 只取可点击元素（有明确边界）
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
       }
+      return null;
     });
-    await sleep(2000);
+    if (shopModePos) {
+      await page.mouse.click(shopModePos.x, shopModePos.y);
+      console.log('[上品] 10.1 店铺模式已点击', JSON.stringify(shopModePos));
+    } else {
+      console.log('[上品] 10.1 警告: 店铺模式按钮未找到');
+    }
+    await sleep(2500);
     await page.screenshot({ path: 'debug-listing-step10-0-shops.png' }).catch(() => {});
 
-    // 获取店铺列表
+    // ---- 10.2 获取店铺列表（带坐标）----
     const shopList = await page.evaluate(() => {
       const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
-      return Array.from(items).map((el, idx) => ({
-        idx,
-        text: (el.textContent || '').trim().slice(0, 30),
-        active: el.classList.contains('is-active')
-      }));
+      return Array.from(items).map((el, idx) => {
+        const r = el.getBoundingClientRect();
+        return {
+          idx,
+          text: (el.textContent || '').trim().slice(0, 30),
+          active: el.classList.contains('is-active'),
+          x: Math.round(r.x + r.width / 2),
+          y: Math.round(r.y + r.height / 2),
+          visible: r.y > 0 && r.width > 10
+        };
+      }).filter(s => s.visible);
     });
-    console.log('[上品] 店铺列表:', JSON.stringify(shopList));
+    console.log('[上品] 10.2 店铺列表:', JSON.stringify(shopList));
 
     const otherShops = shopList.filter(s => !s.active);
+    console.log('[上品] 10.2 需处理的其他店铺数:', otherShops.length);
+
     for (let si = 0; si < otherShops.length; si++) {
       const shop = otherShops[si];
-      console.log('[上品] 切换到店铺', si + 1, '/', otherShops.length, ':', shop.text);
+      console.log(`[上品] 10.3 [${si + 1}/${otherShops.length}] 切换到店铺:`, shop.text);
 
-      // 点击店铺
-      await page.evaluate((idx) => {
-        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
-        if (idx < items.length) items[idx].click();
-      }, shop.idx);
+      // ---- 点击店铺（真实鼠标） ----
+      await page.mouse.click(shop.x, shop.y);
       await sleep(3000);
       await page.screenshot({ path: `debug-listing-step10-${si + 1}-shop-switched.png` }).catch(() => {});
 
-      // 切到多国家售卖Tab
+      // ---- 切到多国家售卖Tab ----
       await clickTab(page, '多国家售卖');
-      await sleep(1500);
+      await sleep(1800);
 
-      // 开启所有未开启的开关
-      await page.evaluate(() => {
+      // ---- 开启所有未开启的开关（真实鼠标） ----
+      const switchPositions = await page.evaluate(() => {
+        const result = [];
         for (const t of document.querySelectorAll('.jx-table')) {
           if (!(t.textContent || '').includes('店铺名称')) continue;
-          for (const sw of t.querySelectorAll('.jx-switch:not(.is-checked)')) sw.click();
+          for (const sw of t.querySelectorAll('.jx-switch')) {
+            if (sw.classList.contains('is-checked')) continue;
+            const r = sw.getBoundingClientRect();
+            if (r.y < 0 || r.width < 10) continue;
+            result.push({
+              x: Math.round(r.x + r.width / 2),
+              y: Math.round(r.y + r.height / 2)
+            });
+          }
         }
+        return result;
       });
-      await sleep(3500);
+      for (const sp of switchPositions) {
+        await page.mouse.click(sp.x, sp.y);
+        await sleep(400);
+      }
+      if (switchPositions.length > 0) {
+        console.log(`[上品] 10.3 已开启 ${switchPositions.length} 个开关`);
+        await sleep(3000);
+      }
 
-      // 设置每个国家的仓库和库存
+      // ---- 设置每个国家的仓库和库存 ----
       try {
         await setCountryStock99(page);
       } catch (e) {
-        console.log('[上品] 店铺', shop.text, 'setCountryStock99 失败:', e.message);
+        console.log(`[上品] 10.3 店铺 ${shop.text} setCountryStock99 失败:`, e.message);
       }
       await sleep(1500);
 
-      // 点击"保存修改"（不是"保存并同步到其他店铺"）
-      const saveClicked = await page.evaluate(() => {
+      // ---- 点击"保存修改"（坐标定位） ----
+      const saveBtnPos = await page.evaluate(() => {
         const footer = document.querySelector('.collect-box-editor-footer');
-        if (!footer) return 'no-footer';
+        if (!footer) return null;
         for (const b of footer.querySelectorAll('button')) {
-          const t = (b.textContent || '').trim();
-          if (t === '保存修改') { b.click(); return 'clicked'; }
+          if ((b.textContent || '').trim() !== '保存修改') continue;
+          if (b.disabled || b.offsetParent === null) continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
-        return 'no-save-btn';
+        return null;
       });
-      console.log('[上品] 店铺', shop.text, '保存修改:', saveClicked);
+      if (saveBtnPos) {
+        await page.mouse.click(saveBtnPos.x, saveBtnPos.y);
+        console.log(`[上品] 10.3 店铺 ${shop.text} 保存修改已点击`);
+      } else {
+        console.log(`[上品] 10.3 店铺 ${shop.text} 保存修改按钮未找到`);
+      }
       await sleep(5000);
       await page.screenshot({ path: `debug-listing-step10-${si + 1}-saved.png` }).catch(() => {});
 
       // 软检测结果
       const err = await softCheckError(page, `店铺${shop.text}保存`);
       const success = await checkForSuccess(page);
-      if (success) console.log('[上品] 店铺', shop.text, '保存成功:', success);
-      if (err) console.log('[上品] 店铺', shop.text, '保存有错误但继续:', err);
+      if (success) console.log(`[上品] 10.3 店铺 ${shop.text} 保存成功:`, success);
+      if (err) console.log(`[上品] 10.3 店铺 ${shop.text} 保存有错误但继续:`, err);
 
       // 关闭残留提示
       await closeAllDialogs(page);
       await sleep(1500);
     }
 
-    // 切回合并编辑
-    await page.evaluate(() => {
+    // ---- 10.4 切回"合并编辑" ----
+    const mergeModePos = await page.evaluate(() => {
       for (const el of document.querySelectorAll('button, a, span, div')) {
-        if ((el.textContent || '').trim() === '合并编辑' && el.offsetParent !== null) { el.click(); return; }
+        if ((el.textContent || '').trim() !== '合并编辑') continue;
+        if (el.offsetParent === null) continue;
+        const r = el.getBoundingClientRect();
+        if (r.y < 0 || r.width < 10) continue;
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
       }
+      return null;
     });
+    if (mergeModePos) {
+      await page.mouse.click(mergeModePos.x, mergeModePos.y);
+      console.log('[上品] 10.4 已切回合并编辑');
+    }
     await sleep(1500);
     await page.screenshot({ path: 'debug-listing-step10-done.png' }).catch(() => {});
 
@@ -2115,15 +2203,66 @@ async function listOneProduct(page, productIndex) {
     progress(10, '关闭编辑面板...');
     console.log('[上品] 步骤11: 关闭编辑面板');
 
-    await page.evaluate(() => {
-      for (const b of document.querySelectorAll('button')) {
-        const t = (b.textContent || '').trim();
-        if (t === '取消' && b.offsetParent !== null && !b.closest('[role="dialog"]') && !b.closest('.el-dialog') && !b.closest('.el-message-box')) {
-          b.click(); return;
+    // 找编辑面板 footer 里的"取消"按钮坐标（不在任何 message-box 内）
+    const cancelBtnPos = await page.evaluate(() => {
+      const footer = document.querySelector('.collect-box-editor-footer');
+      if (footer) {
+        for (const b of footer.querySelectorAll('button')) {
+          if ((b.textContent || '').trim() !== '取消') continue;
+          if (b.offsetParent === null) continue;
+          const r = b.getBoundingClientRect();
+          if (r.y < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
         }
       }
+      // 兜底：找主编辑面板 footer 之外的"取消"
+      for (const b of document.querySelectorAll('button')) {
+        if ((b.textContent || '').trim() !== '取消') continue;
+        if (b.offsetParent === null) continue;
+        if (b.closest('.el-message-box')) continue;
+        if (b.closest('[role="dialog"]:not(.collect-box-editor)')) continue;
+        const r = b.getBoundingClientRect();
+        if (r.y < 0) continue;
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      }
+      return null;
     });
-    await sleep(2500);
+    if (cancelBtnPos) {
+      await page.mouse.click(cancelBtnPos.x, cancelBtnPos.y);
+      console.log('[上品] 步骤11 取消按钮已点击', JSON.stringify(cancelBtnPos));
+    } else {
+      console.log('[上品] 步骤11 警告: 取消按钮未找到');
+    }
+    await sleep(2000);
+
+    // 处理可能的"还没保存修改"二次确认（我们不保存，要"确认离开"）
+    for (let k = 0; k < 3; k++) {
+      const leavePos = await page.evaluate(() => {
+        for (const d of document.querySelectorAll('.el-message-box, .el-dialog, .jx-dialog')) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const text = (d.textContent || '').trim();
+          if (!text.includes('未保存') && !text.includes('还没保存') && !text.includes('保存修改') &&
+              !text.includes('确认离开') && !text.includes('放弃修改')) continue;
+          const btns = Array.from(d.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+          const priority = ['确认离开', '离开', '放弃修改', '放弃', '确定'];
+          for (const p of priority) {
+            for (const b of btns) {
+              if ((b.textContent || '').trim() === p) {
+                const r = b.getBoundingClientRect();
+                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), btn: p };
+              }
+            }
+          }
+        }
+        return null;
+      });
+      if (!leavePos) break;
+      console.log('[上品] 步骤11 未保存警告, 点击:', leavePos.btn);
+      await page.mouse.click(leavePos.x, leavePos.y);
+      await sleep(1500);
+    }
+
+    await sleep(1000);
     await page.screenshot({ path: 'debug-listing-step11-closed.png' }).catch(() => {});
 
     // ============ 步骤12：批量发布 ============
