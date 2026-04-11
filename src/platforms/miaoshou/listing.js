@@ -1683,57 +1683,164 @@ async function listOneProduct(page, productIndex) {
     console.log('[上品] 步骤7: 物流信息');
 
     await clickTab(page, '物流信息');
+    await sleep(2000);
 
     const specs = getSpecsByTitle(productTitle);
     console.log('[上品] 品类规格:', JSON.stringify(specs));
 
-    // 设置包裹重量、单位、尺寸
-    await page.evaluate((sp) => {
-      const fis = document.querySelectorAll('.jx-form-item');
-      for (const fi of fis) {
-        const label = fi.querySelector('.jx-form-item__label, label');
-        if (!label) continue;
-        const lt = (label.textContent || '').trim();
-
-        if (lt.includes('包裹重量')) {
-          const inp = fi.querySelector('input.jx-input__inner');
-          if (inp) {
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-            setter.call(inp, String(sp.weight));
-            inp.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          // 点击单位下拉选G
-          const select = fi.querySelector('.jx-select');
-          if (select) {
-            const trigger = select.querySelector('.jx-select__trigger, .jx-input') || select;
-            trigger.click();
-          }
-        }
-
-        if (lt.includes('包裹尺寸')) {
-          const inputs = fi.querySelectorAll('input.jx-input__inner');
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-          if (inputs[0]) { setter.call(inputs[0], String(sp.length)); inputs[0].dispatchEvent(new Event('input', { bubbles: true })); }
-          if (inputs[1]) { setter.call(inputs[1], String(sp.width)); inputs[1].dispatchEvent(new Event('input', { bubbles: true })); }
-          if (inputs[2]) { setter.call(inputs[2], String(sp.height)); inputs[2].dispatchEvent(new Event('input', { bubbles: true })); }
-        }
-      }
-    }, specs);
-    await sleep(1000);
-
-    // 选G单位
+    // 滚动到"物流信息"区域
     await page.evaluate(() => {
-      const items = document.querySelectorAll('.jx-select-dropdown__item');
-      for (const it of items) {
-        if ((it.textContent || '').trim() === 'G' && it.offsetParent !== null) {
-          it.click(); return;
+      for (const el of document.querySelectorAll('.scroll-menu-pane__label, label, h3')) {
+        if ((el.textContent || '').trim() === '物流信息' && el.children.length < 3) {
+          el.scrollIntoView({ block: 'start' });
+          return;
         }
       }
     });
+    await sleep(1500);
+
+    // ---- 7.1 先处理重量单位：必须是 G ----
+    // 流程：读取当前单位 → 如果是 KG 则点下拉切换到 G
+    const weightFieldPos = await page.evaluate(() => {
+      for (const fi of document.querySelectorAll('.jx-form-item, .el-form-item')) {
+        const label = fi.querySelector('.jx-form-item__label, label');
+        if (!label) continue;
+        const lt = (label.textContent || '').trim();
+        if (!lt.includes('包裹重量')) continue;
+        // 重量数值输入框
+        const inputs = Array.from(fi.querySelectorAll('input[type="text"]:not(.jx-select__input), input[type="number"], input:not([type])'))
+          .filter(i => i.offsetParent !== null);
+        const valInput = inputs[0]; // 第一个非select input
+        // 单位下拉
+        const select = fi.querySelector('.jx-select, .el-select');
+        const selLabel = select?.querySelector('.jx-select__selected-label, .el-input__inner');
+        const curUnit = (selLabel?.textContent || selLabel?.value || '').trim().toUpperCase();
+
+        const valRect = valInput?.getBoundingClientRect();
+        const selRect = select?.getBoundingClientRect();
+        return {
+          valX: valInput ? Math.round(valRect.x + valRect.width / 2) : null,
+          valY: valInput ? Math.round(valRect.y + valRect.height / 2) : null,
+          selX: select ? Math.round(selRect.x + selRect.width / 2) : null,
+          selY: select ? Math.round(selRect.y + selRect.height / 2) : null,
+          curUnit,
+          curVal: valInput?.value || ''
+        };
+      }
+      return null;
+    });
+    console.log('[上品] 7.1 重量字段:', JSON.stringify(weightFieldPos));
+
+    if (weightFieldPos) {
+      // 如果当前单位不是 G，点下拉切换到 G
+      if (weightFieldPos.curUnit !== 'G' && weightFieldPos.selX !== null) {
+        console.log('[上品] 7.1 当前单位', weightFieldPos.curUnit, '→ 切换为 G');
+        await page.mouse.click(weightFieldPos.selX, weightFieldPos.selY);
+        await sleep(1000);
+        // 找下拉里的 G 选项坐标
+        const gPos = await page.evaluate(() => {
+          for (const dd of document.querySelectorAll('.jx-select-dropdown, .el-select-dropdown')) {
+            if (getComputedStyle(dd).display === 'none') continue;
+            for (const it of dd.querySelectorAll('.jx-select-dropdown__item, .el-select-dropdown__item, li')) {
+              const t = (it.textContent || '').trim().toUpperCase();
+              if (t === 'G') {
+                const r = it.getBoundingClientRect();
+                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+              }
+            }
+          }
+          return null;
+        });
+        if (gPos) {
+          await page.mouse.click(gPos.x, gPos.y);
+          await sleep(800);
+          console.log('[上品] 7.1 已选 G 单位');
+        } else {
+          console.log('[上品] 7.1 警告: G 选项未找到');
+          await page.keyboard.press('Escape').catch(() => {});
+        }
+      } else {
+        console.log('[上品] 7.1 单位已是 G ✓');
+      }
+
+      // 重量数值输入
+      if (weightFieldPos.valX !== null) {
+        await page.mouse.click(weightFieldPos.valX, weightFieldPos.valY);
+        await sleep(300);
+        await page.keyboard.press('Control+A').catch(() => {});
+        await page.keyboard.press('Meta+A').catch(() => {});
+        await page.keyboard.press('Delete').catch(() => {});
+        await sleep(200);
+        await page.keyboard.type(String(specs.weight), { delay: 50 });
+        await sleep(300);
+        await page.keyboard.press('Tab').catch(() => {});
+        console.log('[上品] 7.1 重量 →', specs.weight);
+      }
+    } else {
+      console.log('[上品] 7.1 警告: 包裹重量字段未找到');
+    }
+
+    await sleep(800);
+
+    // ---- 7.2 设置包裹尺寸：长宽高 ----
+    const sizeFields = await page.evaluate(() => {
+      for (const fi of document.querySelectorAll('.jx-form-item, .el-form-item')) {
+        const label = fi.querySelector('.jx-form-item__label, label');
+        if (!label) continue;
+        if (!(label.textContent || '').includes('包裹尺寸')) continue;
+        const inputs = Array.from(fi.querySelectorAll('input'))
+          .filter(i => i.offsetParent !== null && !['hidden','radio','checkbox'].includes(i.type) && !i.classList.contains('jx-select__input'));
+        return inputs.slice(0, 3).map(i => {
+          const r = i.getBoundingClientRect();
+          return {
+            x: Math.round(r.x + r.width / 2),
+            y: Math.round(r.y + r.height / 2),
+            ph: i.placeholder || '',
+            val: i.value
+          };
+        });
+      }
+      return [];
+    });
+    console.log('[上品] 7.2 尺寸字段:', JSON.stringify(sizeFields));
+
+    if (sizeFields.length >= 3) {
+      const values = [specs.length, specs.width, specs.height];
+      for (let k = 0; k < 3; k++) {
+        const field = sizeFields[k];
+        await page.mouse.click(field.x, field.y);
+        await sleep(200);
+        await page.keyboard.press('Control+A').catch(() => {});
+        await page.keyboard.press('Meta+A').catch(() => {});
+        await page.keyboard.press('Delete').catch(() => {});
+        await sleep(150);
+        await page.keyboard.type(String(values[k]), { delay: 50 });
+        await sleep(200);
+        await page.keyboard.press('Tab').catch(() => {});
+      }
+      console.log('[上品] 7.2 尺寸 →', values.join('x'));
+    } else {
+      console.log('[上品] 7.2 警告: 尺寸输入框不足3个，实际找到', sizeFields.length);
+    }
+
     await sleep(500);
-    // 关闭下拉
-    await page.keyboard.press('Escape').catch(() => {});
-    await sleep(500);
+
+    // ---- 7.3 验证 ----
+    const step7Verify = await page.evaluate(() => {
+      for (const fi of document.querySelectorAll('.jx-form-item, .el-form-item')) {
+        const label = fi.querySelector('.jx-form-item__label, label');
+        const lt = label ? (label.textContent || '').trim() : '';
+        if (!lt.includes('包裹重量')) continue;
+        const inp = fi.querySelector('input:not(.jx-select__input)');
+        const sel = fi.querySelector('.jx-select__selected-label, .el-input__inner');
+        return {
+          weight: inp?.value || '',
+          unit: ((sel?.textContent || sel?.value) || '').trim()
+        };
+      }
+      return null;
+    });
+    console.log('[上品] 7.3 验证物流:', JSON.stringify(step7Verify));
 
     await page.screenshot({ path: 'debug-listing-step7.png' }).catch(() => {});
 
