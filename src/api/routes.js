@@ -1325,6 +1325,10 @@ router.post('/miaoshou/list-product', async (req, res) => {
     let page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
     if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
 
+    // 关键：同步重置进度状态，避免前端轮询看到上一次的 done/error 残留状态
+    progressManager.clearProgress('listing');
+    progressManager.setProgress('listing', 1, 'running', '启动中...');
+
     // 异步执行，先返回响应
     res.json({ success: true, message: '上品任务已启动' });
 
