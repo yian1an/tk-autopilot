@@ -127,6 +127,40 @@ async function checkForError(page, context) {
   }
 }
 
+// 软检测：只记录错误，不抛出
+async function softCheckError(page, context) {
+  try {
+    await checkForError(page, context);
+    return null;
+  } catch (e) {
+    console.error('[上品] 软错误 [' + context + ']:', e.message);
+    // 关闭可能残留的错误弹窗
+    await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-message-box')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        for (const b of d.querySelectorAll('button')) { b.click(); break; }
+      }
+    }).catch(() => {});
+    await sleep(500);
+    return e.message;
+  }
+}
+
+// 检测成功提示
+async function checkForSuccess(page) {
+  return page.evaluate(() => {
+    for (const m of document.querySelectorAll('.el-message--success, .jx-message--success')) {
+      if (m.offsetParent !== null) return (m.textContent || '').trim().slice(0, 100);
+    }
+    for (const m of document.querySelectorAll('.el-message, .jx-message')) {
+      if (m.offsetParent === null) continue;
+      const t = (m.textContent || '').trim();
+      if (t.includes('成功')) return t.slice(0, 100);
+    }
+    return null;
+  });
+}
+
 // 在国家编辑弹窗内找指定列的"批量"按钮坐标
 // columnKeyword: "仓库" 或 "库存"（排除字）
 // excludeKeyword: 需要排除的文字（如找"库存"时排除"仓库"）
@@ -906,21 +940,13 @@ async function listOneProduct(page, productIndex) {
         const rows = t.querySelectorAll('.jx-table__row');
         return Array.from(rows).map(r => {
           const cells = Array.from(r.querySelectorAll('td'));
-          const stockCell = cells[4]; // 总库存列
+          const stockCell = cells[4];
           return { stock: stockCell ? (stockCell.textContent || '').trim() : '?', status: cells[2] ? (cells[2].textContent || '').trim() : '?' };
         });
       }
       return [];
     });
     console.log('[上品] 多国家库存验证:', JSON.stringify(stockCheck));
-
-    // 如果库存仍为0，重新执行步骤8
-    const needsRetry = stockCheck.some(c => c.stock === '0' && c.status.includes('售卖'));
-    if (needsRetry) {
-      console.log('[上品] 库存为0，重新尝试设置...');
-      await setCountryStock99(page);
-      await sleep(2000);
-    }
 
     // 点击"保存并同步到其他店铺"
     await page.evaluate(() => {
@@ -930,95 +956,155 @@ async function listOneProduct(page, productIndex) {
         }
       }
     });
-    await sleep(3000);
+    await sleep(3500);
+    await page.screenshot({ path: 'debug-listing-step9-1-sync-popup.png' }).catch(() => {});
 
-    await page.screenshot({ path: 'debug-listing-step9-sync-popup.png' }).catch(() => {});
-
-    // 全选 + 确定（如果有弹窗）
-    await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"], .jx-overlay-dialog')) {
+    // 在"同步产品信息"弹窗中：两个"全选"都勾上，然后点"确定"
+    // 弹窗结构：上半"选择要同步的店铺" + 下半"选择要同步的信息"，每段有独立"全选"
+    const syncClickResult = await page.evaluate(() => {
+      // 找包含"同步"的最上层弹窗
+      let syncDialog = null;
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
         if (getComputedStyle(d).display === 'none') continue;
-        if (!(d.textContent || '').includes('同步') && !(d.textContent || '').includes('选择')) continue;
-        for (const cb of d.querySelectorAll('.jx-checkbox, .el-checkbox')) {
-          if ((cb.textContent || '').includes('全选') && !cb.classList.contains('is-checked')) cb.click();
-        }
-        for (const b of d.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '确定') { b.click(); return; }
+        const text = (d.textContent || '').trim();
+        if (!text.includes('同步产品信息') && !text.includes('同步到')) continue;
+        if (d.querySelector('.jx-tree')) continue; // 排除国家编辑弹窗
+        const rect = d.getBoundingClientRect();
+        if (rect.y < 0 || rect.width < 200) continue;
+        syncDialog = d;
+      }
+      if (!syncDialog) return { error: 'sync-dialog-not-found' };
+
+      // 点击所有含"全选"文字的checkbox（可能有多个）
+      const allCheckedBoxes = [];
+      for (const cb of syncDialog.querySelectorAll('.jx-checkbox, .el-checkbox, label')) {
+        const text = (cb.textContent || '').trim();
+        if (!text.includes('全选') && !text.includes('全部')) continue;
+        if (text.length > 20) continue; // 避免误选到整段文字
+        const wasChecked = cb.classList.contains('is-checked');
+        if (!wasChecked) cb.click();
+        allCheckedBoxes.push({ text: text.slice(0, 20), wasChecked });
+      }
+
+      return { checkedCount: allCheckedBoxes.length, boxes: allCheckedBoxes };
+    });
+    console.log('[上品] 同步弹窗全选:', JSON.stringify(syncClickResult));
+    await sleep(1500);
+    await page.screenshot({ path: 'debug-listing-step9-2-after-select-all.png' }).catch(() => {});
+
+    // 点确定
+    const syncConfirmed = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+        if (getComputedStyle(d).display === 'none') continue;
+        const text = (d.textContent || '').trim();
+        if (!text.includes('同步产品信息') && !text.includes('同步到')) continue;
+        if (d.querySelector('.jx-tree')) continue;
+        const footer = d.querySelector('.el-dialog__footer, .jx-dialog__footer');
+        const btns = footer ? footer.querySelectorAll('button') : d.querySelectorAll('button');
+        for (const b of btns) {
+          if ((b.textContent || '').trim() === '确定' && b.offsetParent !== null) {
+            b.click(); return 'clicked';
+          }
         }
       }
+      return 'no-dialog';
     });
-    await sleep(5000);
+    console.log('[上品] 同步确定:', syncConfirmed);
+    await sleep(6000); // 等同步完成（可能比较慢）
+    await page.screenshot({ path: 'debug-listing-step9-3-after-confirm.png' }).catch(() => {});
 
-    // 检查错误
-    await checkForError(page, '保存并同步');
+    // 软检测错误，不抛出
+    const step9Err = await softCheckError(page, '保存并同步');
+    const step9Success = await checkForSuccess(page);
+    if (step9Success) console.log('[上品] 步骤9成功提示:', step9Success);
+    if (step9Err) console.log('[上品] 步骤9有错误但继续:', step9Err);
+
+    // 关闭残留弹窗/提示
     await closeAllDialogs(page);
-
-    await page.screenshot({ path: 'debug-listing-step9.png' }).catch(() => {});
+    await sleep(1000);
+    await page.screenshot({ path: 'debug-listing-step9-4-done.png' }).catch(() => {});
 
     // ============ 步骤10：切换其他店铺设多国家售卖 ============
     progress(9, '设置其他店铺...');
     console.log('[上品] 步骤10: 其他店铺');
 
-    // 切到店铺模式
+    // 切到店铺模式（展开左侧店铺列表）
     await page.evaluate(() => {
       for (const el of document.querySelectorAll('button, a, span, div')) {
         if ((el.textContent || '').trim() === '店铺模式' && el.offsetParent !== null) { el.click(); return; }
       }
     });
     await sleep(2000);
+    await page.screenshot({ path: 'debug-listing-step10-0-shops.png' }).catch(() => {});
 
-    const shopCount = await page.evaluate(() => {
+    // 获取店铺列表
+    const shopList = await page.evaluate(() => {
       const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
-      return items.length;
+      return Array.from(items).map((el, idx) => ({
+        idx,
+        text: (el.textContent || '').trim().slice(0, 30),
+        active: el.classList.contains('is-active')
+      }));
     });
+    console.log('[上品] 店铺列表:', JSON.stringify(shopList));
 
-    for (let si = 0; si < shopCount; si++) {
-      const isActive = await page.evaluate((idx) => {
-        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
-        if (idx >= items.length) return true;
-        return items[idx].classList.contains('is-active');
-      }, si);
-      if (isActive) continue;
+    const otherShops = shopList.filter(s => !s.active);
+    for (let si = 0; si < otherShops.length; si++) {
+      const shop = otherShops[si];
+      console.log('[上品] 切换到店铺', si + 1, '/', otherShops.length, ':', shop.text);
 
-      const shopName = await page.evaluate((idx) => {
-        const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
-        return idx < items.length ? (items[idx].textContent || '').trim().slice(0, 30) : '';
-      }, si);
-      console.log('[上品] 切换到店铺:', shopName);
-
+      // 点击店铺
       await page.evaluate((idx) => {
         const items = document.querySelectorAll('.shop-item:not(.shop-item-dot), .claim-shop-item');
         if (idx < items.length) items[idx].click();
-      }, si);
-      await sleep(2000);
+      }, shop.idx);
+      await sleep(3000);
+      await page.screenshot({ path: `debug-listing-step10-${si + 1}-shop-switched.png` }).catch(() => {});
 
       // 切到多国家售卖Tab
       await clickTab(page, '多国家售卖');
+      await sleep(1500);
 
-      // 开启开关 + 设库存
+      // 开启所有未开启的开关
       await page.evaluate(() => {
-        const tables = document.querySelectorAll('.jx-table');
-        for (const t of tables) {
-          if (!(t.textContent || '').includes('售卖')) continue;
+        for (const t of document.querySelectorAll('.jx-table')) {
+          if (!(t.textContent || '').includes('店铺名称')) continue;
           for (const sw of t.querySelectorAll('.jx-switch:not(.is-checked)')) sw.click();
         }
       });
-      await sleep(3000);
+      await sleep(3500);
 
-      // 设置库存99（与步骤8相同逻辑）
-      await setCountryStock99(page);
+      // 设置每个国家的仓库和库存
+      try {
+        await setCountryStock99(page);
+      } catch (e) {
+        console.log('[上品] 店铺', shop.text, 'setCountryStock99 失败:', e.message);
+      }
+      await sleep(1500);
 
-      // 保存修改
-      await page.evaluate(() => {
+      // 点击"保存修改"（不是"保存并同步到其他店铺"）
+      const saveClicked = await page.evaluate(() => {
         const footer = document.querySelector('.collect-box-editor-footer');
-        if (!footer) return;
+        if (!footer) return 'no-footer';
         for (const b of footer.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '保存修改') { b.click(); return; }
+          const t = (b.textContent || '').trim();
+          if (t === '保存修改') { b.click(); return 'clicked'; }
         }
+        return 'no-save-btn';
       });
-      await sleep(3000);
-      await checkForError(page, '其他店铺保存');
+      console.log('[上品] 店铺', shop.text, '保存修改:', saveClicked);
+      await sleep(5000);
+      await page.screenshot({ path: `debug-listing-step10-${si + 1}-saved.png` }).catch(() => {});
+
+      // 软检测结果
+      const err = await softCheckError(page, `店铺${shop.text}保存`);
+      const success = await checkForSuccess(page);
+      if (success) console.log('[上品] 店铺', shop.text, '保存成功:', success);
+      if (err) console.log('[上品] 店铺', shop.text, '保存有错误但继续:', err);
+
+      // 关闭残留提示
       await closeAllDialogs(page);
+      await sleep(1500);
     }
 
     // 切回合并编辑
@@ -1028,8 +1114,7 @@ async function listOneProduct(page, productIndex) {
       }
     });
     await sleep(1500);
-
-    await page.screenshot({ path: 'debug-listing-step10.png' }).catch(() => {});
+    await page.screenshot({ path: 'debug-listing-step10-done.png' }).catch(() => {});
 
     // ============ 步骤11：关闭编辑面板 ============
     progress(10, '关闭编辑面板...');
@@ -1043,7 +1128,8 @@ async function listOneProduct(page, productIndex) {
         }
       }
     });
-    await sleep(2000);
+    await sleep(2500);
+    await page.screenshot({ path: 'debug-listing-step11-closed.png' }).catch(() => {});
 
     // ============ 步骤12：批量发布 ============
     progress(11, '发布商品...');
@@ -1056,7 +1142,7 @@ async function listOneProduct(page, productIndex) {
       const cb = views[idx].querySelector('.jx-checkbox');
       if (cb && !cb.classList.contains('is-checked')) cb.click();
     }, productIndex);
-    await sleep(500);
+    await sleep(800);
 
     // 点批量发布
     await page.evaluate(() => {
@@ -1066,25 +1152,34 @@ async function listOneProduct(page, productIndex) {
         if ((b.textContent || '').trim() === '批量发布') { b.click(); return; }
       }
     });
-    await sleep(3000);
+    await sleep(3500);
 
-    await page.screenshot({ path: 'debug-listing-step12-publish.png' }).catch(() => {});
+    await page.screenshot({ path: 'debug-listing-step12-1-publish-popup.png' }).catch(() => {});
 
     // 点"提交发布"
-    await page.evaluate(() => {
-      for (const d of document.querySelectorAll('.el-dialog, [role="dialog"]')) {
+    const submitClicked = await page.evaluate(() => {
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog, [role="dialog"]')) {
         if (getComputedStyle(d).display === 'none') continue;
         for (const b of d.querySelectorAll('button')) {
-          if ((b.textContent || '').trim() === '提交发布') { b.click(); return; }
+          if ((b.textContent || '').trim() === '提交发布') { b.click(); return 'clicked'; }
         }
       }
+      return 'no-btn';
     });
-    await sleep(5000);
+    console.log('[上品] 提交发布:', submitClicked);
+    await sleep(6000);
 
-    await page.screenshot({ path: 'debug-listing-step12-result.png' }).catch(() => {});
+    await page.screenshot({ path: 'debug-listing-step12-2-result.png' }).catch(() => {});
+
+    // 检测发布结果
+    const publishErr = await softCheckError(page, '批量发布');
+    const publishSuccess = await checkForSuccess(page);
+    if (publishSuccess) console.log('[上品] 发布成功:', publishSuccess);
+    if (publishErr) console.log('[上品] 发布有错误:', publishErr);
 
     // 关闭结果弹窗
     await closeAllDialogs(page);
+    await sleep(1000);
 
     // 取消选中
     await page.evaluate((idx) => {
