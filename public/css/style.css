@@ -2299,3 +2299,44 @@ body::before {
   border-radius: 8px;
   box-shadow: 0 8px 40px rgba(0,0,0,0.5);
 }
+
+/* ── 妙手上品 步骤按钮 ── */
+.ms-step-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.ms-step-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+.ms-step-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ms-step-btn.ms-step-done {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+  background: rgba(16,185,129,0.08);
+}
+.ms-step-btn.ms-step-running {
+  border-color: var(--accent, #6366f1);
+  color: var(--accent, #6366f1);
+  background: rgba(99,102,241,0.08);
+  animation: ms-pulse 1.2s ease-in-out infinite;
+}
+.ms-step-btn.ms-step-error {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+  background: rgba(239,68,68,0.08);
+}
+@keyframes ms-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}

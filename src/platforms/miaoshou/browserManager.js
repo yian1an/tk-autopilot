@@ -1,9 +1,17 @@
-const { chromium } = require('playwright-extra');
-const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const path = require('path');
 const os = require('os');
 
-chromium.use(StealthPlugin());
+// stealth 插件开关 —— 设为 true 启用反检测，但可能导致 TinyMCE 编辑器白屏
+const USE_STEALTH = false;
+
+let chromium;
+if (USE_STEALTH) {
+  chromium = require('playwright-extra').chromium;
+  const StealthPlugin = require('puppeteer-extra-plugin-stealth');
+  chromium.use(StealthPlugin());
+} else {
+  chromium = require('playwright').chromium;
+}
 
 // 妙手专用的用户数据目录，跟1688完全隔离
 const USER_DATA_DIR = path.join(os.homedir(), '.tk-autopilot-miaoshou-data');
@@ -22,6 +30,7 @@ module.exports = {
 
     console.log('[妙手浏览器] 启动中，用户数据目录:', USER_DATA_DIR);
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, {
+      channel: 'chrome',              // 使用系统安装的Chrome（Chromium无法正常渲染TinyMCE）
       headless: false,
       proxy: { server: 'http://127.0.0.1:7897' },
       viewport: { width: 1400, height: 900 },
@@ -31,6 +40,9 @@ module.exports = {
         '--disable-gpu',                // 减少GPU内存占用
         '--disable-extensions',         // 禁用扩展
         '--js-flags=--max-old-space-size=1024',  // 限制JS堆内存1GB
+        '--disable-session-crashed-bubble',  // 禁用"恢复页面"提示条
+        '--disable-infobars',           // 禁用信息栏
+        '--hide-crash-restore-bubble',  // 隐藏崩溃恢复气泡
       ]
     });
     // 用户手动关闭整个浏览器窗口时，清空引用

@@ -492,11 +492,17 @@ async function doMiaoshouFetch() {
         const batchData = await batchResp.json();
 
         if (batchData.success && batchData.results) {
+          // 诊断：打印后端返回的结果结构
+          console.log('[找同款] 后端返回结果数:', batchData.results.length);
           batchData.results.forEach((r, i) => {
+            const fr = r.findResult;
+            console.log(`[找同款] #${i}: status=${fr?.status}, keys=${fr ? Object.keys(fr).join(',') : 'null'}`);
             if (i < miaoshouState.allProducts.length) {
-              miaoshouState.allProducts[i].findResult = r.findResult;
+              miaoshouState.allProducts[i].findResult = fr;
             }
           });
+        } else {
+          console.error('[找同款] 后端返回异常:', JSON.stringify(batchData).slice(0, 200));
         }
       } catch (batchErr) {
         console.error('找同款请求异常:', batchErr.message);
@@ -508,6 +514,7 @@ async function doMiaoshouFetch() {
       const fr = p.findResult;
       return fr && (fr.status === 'auto_match' || fr.status === 'need_confirm');
     });
+    console.log(`[找同款] allProducts总数: ${miaoshouState.allProducts.length}, 有findResult的: ${miaoshouState.allProducts.filter(p => p.findResult).length}, matched: ${matchedProducts.length}`);
 
     if (matchedProducts.length > 0) {
       // 更新进度面板显示视觉评分阶段
@@ -1441,141 +1448,232 @@ async function handleReviewAction(productId, action) {
 let listingItems = [];
 let listingInProgress = false;
 let miaoshouListingActive = false;
-let miaoshouListingTimer = null;
+let miaoshouListingAutoMode = false;
+// 步骤定义：stepNum → 显示名称
+const MS_STEPS = [
+  { num: 1,  label: '选择店铺' },
+  { num: 2,  label: '打开编辑' },
+  { num: 3,  label: '清理标题' },
+  { num: 5,  label: '定价库存' },
+  { num: 7,  label: '物流信息' },
+  { num: 8,  label: '多国家售卖' },
+  { num: 9,  label: '保存同步' },
+  { num: 10, label: '其他店铺' },
+  { num: 11, label: '关闭编辑' },
+  { num: 12, label: '批量发布' },
+];
+// 每个步骤的状态：'pending' | 'running' | 'done' | 'error'
+let msStepStates = {};
+let msStepErrors = {};
+let msProductIndex = 0;
+
+function msResetSteps() {
+  msStepStates = {};
+  msStepErrors = {};
+  MS_STEPS.forEach(s => { msStepStates[s.num] = 'pending'; msStepErrors[s.num] = ''; });
+}
+msResetSteps();
 
 async function renderListing(container) {
-  container.innerHTML = '<div class="loading-overlay"><div class="spinner"></div>\u52A0\u8F7D\u4E0A\u54C1\u961F\u5217...</div>';
+  container.innerHTML = '<div class="loading-overlay"><div class="spinner"></div>加载上品队列...</div>';
   try {
     const data = await apiRequest('/listing/list');
     listingItems = data.items || [];
     renderListingContent(container);
   } catch {
-    container.innerHTML = '<div class="empty-state"><p>\u52A0\u8F7D\u5931\u8D25</p></div>';
+    container.innerHTML = '<div class="empty-state"><p>加载失败</p></div>';
   }
 }
 
 function renderMiaoshouListingPanel() {
-  const steps = [
-    '\u2460 \u9009\u62E9\u5E97\u94FA...',
-    '\u2461 \u6253\u5F00\u7F16\u8F91\u9762\u677F...',
-    '\u2462 \u6E05\u7406\u6807\u9898\u548C\u63CF\u8FF0...',
-    '\u2463 \u8BBE\u7F6E\u5B9A\u4EF7\u548C\u5E93\u5B58...',
-    '\u2464 \u68C0\u67E5\u4EA7\u54C1\u56FE\u7247...',
-    '\u2465 \u8BBE\u7F6E\u7269\u6D41\u4FE1\u606F...',
-    '\u2466 \u8BBE\u7F6E\u591A\u56FD\u5BB6\u552E\u5356...',
-    '\u2467 \u4FDD\u5B58\u5E76\u540C\u6B65\u5230\u5176\u4ED6\u5E97\u94FA...',
-    '\u2468 \u8BBE\u7F6E\u5176\u4ED6\u5E97\u94FA...',
-    '\u2469 \u5173\u95ED\u7F16\u8F91\u9762\u677F...',
-    '\u246A \u53D1\u5E03\u5546\u54C1...',
-    '\u246B \u4E0A\u54C1\u5B8C\u6210\uFF01'
-  ];
+  const stepBtnsHtml = MS_STEPS.map(s => {
+    const state = msStepStates[s.num] || 'pending';
+    let btnClass = 'btn btn-sm ms-step-btn';
+    let icon = '';
+    let extra = '';
+    if (state === 'done')    { btnClass += ' ms-step-done';    icon = '&check; '; }
+    else if (state === 'running') { btnClass += ' ms-step-running'; icon = '&hellip; '; extra = ' disabled'; }
+    else if (state === 'error')   { btnClass += ' ms-step-error';   icon = '&times; '; }
+    if (miaoshouListingActive && state !== 'running') extra = ' disabled';
+    return `<button class="${btnClass}" data-step="${s.num}"${extra}>${icon}${s.num}. ${s.label}</button>`;
+  }).join('');
+
+  // 错误信息显示
+  const errorStep = MS_STEPS.find(s => msStepStates[s.num] === 'error');
+  const errorHtml = errorStep
+    ? `<div id="ms-step-error" style="margin-top:10px;padding:10px 14px;background:var(--bg-error, #fef2f2);border:1px solid var(--accent-red);border-radius:8px;font-size:13px;color:var(--accent-red);word-break:break-all">
+        <strong>步骤${errorStep.num} ${errorStep.label} 失败:</strong> ${msStepErrors[errorStep.num]}
+      </div>`
+    : '';
+
+  // 全部完成
+  const allDone = MS_STEPS.every(s => msStepStates[s.num] === 'done');
+  const doneHtml = allDone
+    ? '<div style="margin-top:10px;padding:10px 14px;background:var(--bg-success, #f0fdf4);border:1px solid var(--accent-green);border-radius:8px;font-size:13px;color:var(--accent-green);font-weight:bold">全部步骤完成</div>'
+    : '';
+
   return `
     <div class="panel" style="margin-bottom:20px">
-      <div class="panel-header"><h3>\u{1F6E0}\uFE0F \u5999\u624B\u4E0A\u54C1</h3></div>
+      <div class="panel-header"><h3>妙手上品</h3></div>
       <div style="padding:16px">
-        <p style="color:var(--text-secondary);margin-bottom:12px">\u5728\u5999\u624B\u91C7\u96C6\u7BB1\u4E2D\u81EA\u52A8\u5B8C\u6210\u5546\u54C1\u4E0A\u54C1\u6D41\u7A0B\uFF08\u9009\u5E97\u94FA\u2192\u8BBE\u7F6E\u2192\u53D1\u5E03\uFF09</p>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <button class="btn btn-primary btn-sm" id="btn-ms-nav" ${miaoshouListingActive ? 'disabled' : ''}>
-            \u{1F4C2} \u6253\u5F00\u5999\u624B\u91C7\u96C6\u7BB1
-          </button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
+          <button class="btn btn-primary btn-sm" id="btn-ms-nav">打开妙手采集箱</button>
           <div style="display:flex;align-items:center;gap:4px">
-            <label style="font-size:13px;color:var(--text-secondary)">\u5546\u54C1\u884C\u53F7:</label>
-            <input type="number" id="ms-product-index" value="0" min="0" max="50" style="width:60px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px" ${miaoshouListingActive ? 'disabled' : ''}>
+            <label style="font-size:13px;color:var(--text-secondary)">商品行号:</label>
+            <input type="number" id="ms-product-index" value="${msProductIndex}" min="0" max="50"
+              style="width:60px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px"
+              ${miaoshouListingActive ? 'disabled' : ''}>
           </div>
-          <button class="btn btn-sm" id="btn-ms-start" style="background:var(--accent-green);color:#fff" ${miaoshouListingActive ? 'disabled' : ''}>
-            ${miaoshouListingActive ? '\u4E0A\u54C1\u4E2D...' : '\u{1F680} \u5F00\u59CB\u4E0A\u54C1'}
-          </button>
+          <label style="font-size:13px;display:flex;align-items:center;gap:4px;cursor:pointer;margin-left:8px">
+            <input type="checkbox" id="ms-auto-mode" ${miaoshouListingAutoMode ? 'checked' : ''} ${miaoshouListingActive ? 'disabled' : ''}>
+            自动模式
+          </label>
+          <button class="btn btn-sm" id="btn-ms-reset" style="margin-left:auto;color:var(--text-secondary)">重置</button>
         </div>
-        <div id="ms-listing-progress" style="margin-top:12px;display:none">
-          <div style="font-size:13px;color:var(--text-secondary);margin-bottom:8px">\u4E0A\u54C1\u8FDB\u5EA6:</div>
-          ${steps.map((s, i) => `<div class="ms-step" id="ms-step-${i + 1}" style="padding:3px 0;font-size:13px;color:var(--text-muted)">${s}</div>`).join('')}
-          <div id="ms-listing-result" style="margin-top:8px;display:none"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px" id="ms-step-buttons">
+          ${stepBtnsHtml}
         </div>
+        ${errorHtml}
+        ${doneHtml}
       </div>
     </div>`;
 }
 
 function bindMiaoshouListingEvents() {
+  // 导航按钮
   const navBtn = document.getElementById('btn-ms-nav');
-  const startBtn = document.getElementById('btn-ms-start');
   if (navBtn) {
     navBtn.addEventListener('click', async () => {
       navBtn.disabled = true;
-      navBtn.textContent = '\u5BFC\u822A\u4E2D...';
+      navBtn.textContent = '导航中...';
       try {
         const r = await apiRequest('/miaoshou/navigate-to-collection', { method: 'POST' });
-        showToast(r.message || '\u5DF2\u6253\u5F00\u91C7\u96C6\u7BB1');
+        showToast(r.message || '已打开采集箱');
       } catch (e) { showToast(e.message, 'error'); }
       navBtn.disabled = false;
-      navBtn.textContent = '\u{1F4C2} \u6253\u5F00\u5999\u624B\u91C7\u96C6\u7BB1';
+      navBtn.textContent = '打开妙手采集箱';
     });
   }
-  if (startBtn) {
-    startBtn.addEventListener('click', async () => {
-      const idx = parseInt(document.getElementById('ms-product-index')?.value || '0');
+
+  // 自动模式 checkbox
+  const autoCheck = document.getElementById('ms-auto-mode');
+  if (autoCheck) {
+    autoCheck.addEventListener('change', () => { miaoshouListingAutoMode = autoCheck.checked; });
+  }
+
+  // 商品行号 — 输入时持久化到变量，防止面板刷新丢失
+  const idxInput = document.getElementById('ms-product-index');
+  if (idxInput) {
+    idxInput.addEventListener('input', () => { msProductIndex = parseInt(idxInput.value) || 0; });
+  }
+
+  // 重置按钮
+  const resetBtn = document.getElementById('btn-ms-reset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
       if (miaoshouListingActive) return;
-      miaoshouListingActive = true;
-      startBtn.disabled = true;
-      startBtn.textContent = '\u4E0A\u54C1\u4E2D...';
-      document.getElementById('ms-listing-progress').style.display = 'block';
-      document.getElementById('ms-listing-result').style.display = 'none';
-      // 重置步骤样式
-      for (let i = 1; i <= 12; i++) {
-        const el = document.getElementById('ms-step-' + i);
-        if (el) { el.style.color = 'var(--text-muted)'; el.style.fontWeight = 'normal'; }
-      }
-      try {
-        await apiRequest('/miaoshou/list-product', { method: 'POST', body: JSON.stringify({ productIndex: idx }) });
-        // 开始轮询进度
-        pollMiaoshouListingProgress();
-      } catch (e) {
-        showToast('\u4E0A\u54C1\u542F\u52A8\u5931\u8D25: ' + e.message, 'error');
-        miaoshouListingActive = false;
-        startBtn.disabled = false;
-        startBtn.textContent = '\u{1F680} \u5F00\u59CB\u4E0A\u54C1';
+      msResetSteps();
+      try { await apiRequest('/listing/reset', { method: 'POST' }); } catch {}
+      const container = document.getElementById('main-content');
+      if (container) renderListingContent(container);
+    });
+  }
+
+  // 步骤按钮
+  const btnWrap = document.getElementById('ms-step-buttons');
+  if (btnWrap) {
+    btnWrap.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-step]');
+      if (!btn || btn.disabled || miaoshouListingActive) return;
+      const stepNum = parseInt(btn.dataset.step);
+      if (miaoshouListingAutoMode) {
+        await msRunAutoFrom(stepNum);
+      } else {
+        await msRunSingleStep(stepNum);
       }
     });
   }
 }
 
-function pollMiaoshouListingProgress() {
-  if (miaoshouListingTimer) clearInterval(miaoshouListingTimer);
-  miaoshouListingTimer = setInterval(async () => {
+// 执行单个步骤
+async function msRunSingleStep(stepNum) {
+  if (miaoshouListingActive) return;
+  miaoshouListingActive = true;
+  msStepStates[stepNum] = 'running';
+  msStepErrors[stepNum] = '';
+  msRefreshPanel();
+
+  const idx = msProductIndex;
+  try {
+    const r = await apiRequest(`/listing/step/${stepNum}`, {
+      method: 'POST',
+      body: JSON.stringify({ productIndex: idx })
+    });
+    if (r.success) {
+      msStepStates[stepNum] = 'done';
+    } else {
+      msStepStates[stepNum] = 'error';
+      msStepErrors[stepNum] = r.message || '未知错误';
+    }
+  } catch (e) {
+    msStepStates[stepNum] = 'error';
+    msStepErrors[stepNum] = e.message || '请求失败';
+  }
+  miaoshouListingActive = false;
+  msRefreshPanel();
+}
+
+// 自动模式：从指定步骤开始依次执行
+async function msRunAutoFrom(startStep) {
+  if (miaoshouListingActive) return;
+  miaoshouListingActive = true;
+
+  const idx = msProductIndex;
+  const startIdx = MS_STEPS.findIndex(s => s.num === startStep);
+
+  for (let i = startIdx; i < MS_STEPS.length; i++) {
+    const s = MS_STEPS[i];
+    msStepStates[s.num] = 'running';
+    msStepErrors[s.num] = '';
+    msRefreshPanel();
+
     try {
-      const p = await apiRequest('/listing/progress');
-      // 高亮当前步骤
-      for (let i = 1; i <= 12; i++) {
-        const el = document.getElementById('ms-step-' + i);
-        if (!el) continue;
-        if (i < p.step) {
-          el.style.color = 'var(--accent-green)';
-          el.style.fontWeight = 'normal';
-        } else if (i === p.step) {
-          el.style.color = p.status === 'error' ? 'var(--accent-red)' : 'var(--accent-blue)';
-          el.style.fontWeight = 'bold';
-        } else {
-          el.style.color = 'var(--text-muted)';
-          el.style.fontWeight = 'normal';
-        }
+      const r = await apiRequest(`/listing/step/${s.num}`, {
+        method: 'POST',
+        body: JSON.stringify({ productIndex: idx })
+      });
+      if (r.success) {
+        msStepStates[s.num] = 'done';
+      } else {
+        msStepStates[s.num] = 'error';
+        msStepErrors[s.num] = r.message || '未知错误';
+        msRefreshPanel();
+        break; // 失败即停
       }
-      if (p.status === 'done' || p.status === 'error') {
-        clearInterval(miaoshouListingTimer);
-        miaoshouListingTimer = null;
-        miaoshouListingActive = false;
-        const startBtn = document.getElementById('btn-ms-start');
-        if (startBtn) { startBtn.disabled = false; startBtn.textContent = '\u{1F680} \u5F00\u59CB\u4E0A\u54C1'; }
-        const resultEl = document.getElementById('ms-listing-result');
-        if (resultEl) {
-          resultEl.style.display = 'block';
-          if (p.status === 'done') {
-            resultEl.innerHTML = '<div style="color:var(--accent-green);font-weight:bold">\u2705 \u5546\u54C1\u5DF2\u4E0A\u54C1\u53D1\u5E03</div>';
-          } else {
-            resultEl.innerHTML = '<div style="color:var(--accent-red);font-weight:bold">\u274C ' + (p.message || '\u4E0A\u54C1\u5931\u8D25') + '</div>';
-          }
-        }
-      }
-    } catch { /* ignore */ }
-  }, 700);
+    } catch (e) {
+      msStepStates[s.num] = 'error';
+      msStepErrors[s.num] = e.message || '请求失败';
+      msRefreshPanel();
+      break;
+    }
+  }
+  miaoshouListingActive = false;
+  msRefreshPanel();
+}
+
+// 刷新面板（不重新加载整个列表）
+function msRefreshPanel() {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+  const panel = container.querySelector('.panel');
+  if (panel) {
+    // 只替换妙手面板部分
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = renderMiaoshouListingPanel();
+    const oldPanel = container.firstElementChild;
+    if (oldPanel) container.replaceChild(tempDiv.firstElementChild, oldPanel);
+    bindMiaoshouListingEvents();
+  }
 }
 
 function renderListingContent(container) {

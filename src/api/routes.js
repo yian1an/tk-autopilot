@@ -26,7 +26,7 @@ const browserManager = require('../platforms/alibaba1688/browserManager');
 const miaoshouBrowser = require('../platforms/miaoshou/browserManager');
 const miaoshouHot = require('../platforms/miaoshou/hotProducts');
 const miaoshouSimilar = require('../platforms/miaoshou/findSimilar');
-const miaoshouListing = require('../platforms/miaoshou/listing');
+const miaoshouListing = require('../platforms/miaoshou/listing/index');
 const progressManager = require('../shared/progressManager');
 const { normalize1688Product, normalizeMiaoshouProduct } = require('../shared/productSchema');
 const { filterProducts, calculateCombinedScore } = require('../ai/filter');
@@ -90,6 +90,441 @@ router.post('/miaoshou/launch', async (req, res) => {
 // 妙手浏览器状态
 router.get('/miaoshou/status', (req, res) => {
   res.json(miaoshouBrowser.getStatus());
+});
+
+// 临时：关闭新手指南弹窗
+router.post('/recon/close-guide', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    // 1. 截图当前状态
+    await page.screenshot({ path: 'debug-guide-now.png' });
+
+    // 2. 定位关闭按钮
+    const info = await page.evaluate(() => {
+      const dialog = document.querySelector('.novice-guide-dialog');
+      if (!dialog) return { error: 'no novice-guide-dialog', allClasses: Array.from(document.querySelectorAll('[class*="novice"], [class*="guide"], [class*="Guide"]')).map(e => e.className.toString().slice(0,60)) };
+      const closeBtn = dialog.querySelector('.jx-dialog__headerbtn');
+      if (!closeBtn) return { error: 'no close btn in dialog' };
+      const rect = closeBtn.getBoundingClientRect();
+      return { found: true, x: Math.round(rect.x + rect.width/2), y: Math.round(rect.y + rect.height/2), width: rect.width, height: rect.height };
+    });
+
+    let clicked = false;
+    if (info.found) {
+      // 3. 点击关闭
+      await page.mouse.click(info.x, info.y);
+      clicked = true;
+      // 4. 等2秒
+      await new Promise(r => setTimeout(r, 2000));
+    }
+
+    await page.screenshot({ path: 'debug-guide-after.png' });
+
+    // 5. 检查弹窗是否消失
+    const stillThere = await page.evaluate(() => !!document.querySelector('.novice-guide-dialog'));
+
+    res.json({ locate: info, clicked, stillVisible: stillThere });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断TinyMCE描述内容
+router.get('/recon/tinymce-diag', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    // 方式1：从主页面 evaluate 查找 iframe
+    const fromPage = await page.evaluate(() => {
+      const iframes = document.querySelectorAll('iframe');
+      for (const iframe of iframes) {
+        if (iframe.id.includes('tinymce') || iframe.className.includes('tox') || iframe.parentElement?.className.includes('tox')) {
+          try {
+            const body = iframe.contentDocument?.body;
+            if (body) {
+              return {
+                found: true, method: 'tinymce-match',
+                innerHTML: body.innerHTML.slice(0, 500),
+                textContent: body.textContent.trim().slice(0, 200),
+                textLength: body.textContent.trim().length,
+                childCount: body.children.length,
+                iframeId: iframe.id, iframeClass: iframe.className.toString().slice(0, 60)
+              };
+            }
+          } catch(e) { return { found: true, crossOrigin: true, iframeId: iframe.id }; }
+        }
+      }
+      for (const iframe of iframes) {
+        try {
+          const body = iframe.contentDocument?.body;
+          if (body && body.innerHTML.length > 10) {
+            return {
+              found: true, method: 'fallback',
+              innerHTML: body.innerHTML.slice(0, 500),
+              textContent: body.textContent.trim().slice(0, 200),
+              textLength: body.textContent.trim().length,
+              iframeId: iframe.id, iframeClass: iframe.className.toString().slice(0, 60),
+              parentClass: iframe.parentElement?.className.toString().slice(0, 60)
+            };
+          }
+        } catch(e) {}
+      }
+      return { found: false, totalIframes: iframes.length };
+    });
+
+    // 方式2：通过 page.frames() 查找
+    const frameResults = [];
+    for (const f of page.frames()) {
+      try {
+        const info = await f.evaluate(() => {
+          const isEditor = document.body?.id?.includes('tinymce') || document.body?.contentEditable === 'true';
+          return {
+            isEditor,
+            innerHTML: document.body?.innerHTML?.slice(0, 500) || '',
+            textContent: (document.body?.textContent || '').trim().slice(0, 200),
+            textLength: (document.body?.textContent || '').trim().length,
+            bodyId: document.body?.id || '',
+            contentEditable: document.body?.contentEditable
+          };
+        }).catch(() => null);
+        if (info && (info.isEditor || info.textLength > 0)) frameResults.push(info);
+      } catch {}
+    }
+
+    res.json({ fromPage, frames: frameResults });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断步骤10库存弹窗现场
+router.get('/recon/stock-dialog-now', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    await page.screenshot({ path: 'debug-step10-stock-fail.png' });
+
+    const dialogs = await page.evaluate(() => {
+      const results = [];
+      for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
+        const style = getComputedStyle(d);
+        if (style.display === 'none') continue;
+        const rect = d.getBoundingClientRect();
+        if (rect.height < 50) continue;
+        const text = (d.textContent || '').slice(0, 100);
+        const radios = Array.from(d.querySelectorAll('label.jx-radio, .jx-radio')).map(r => ({
+          text: (r.textContent || '').trim().slice(0, 30),
+          checked: r.classList.contains('is-checked'),
+          x: Math.round(r.getBoundingClientRect().x),
+          y: Math.round(r.getBoundingClientRect().y)
+        }));
+        const inputs = Array.from(d.querySelectorAll('input[type="text"], input[type="number"]')).map(i => ({
+          value: i.value,
+          disabled: i.disabled,
+          x: Math.round(i.getBoundingClientRect().x),
+          y: Math.round(i.getBoundingClientRect().y),
+          width: Math.round(i.getBoundingClientRect().width),
+          class: i.className.toString().slice(0, 40)
+        }));
+        results.push({
+          class: d.className.toString().slice(0, 60),
+          title: text.slice(0, 50),
+          hasJxTree: !!d.querySelector('.jx-tree'),
+          rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+          radios,
+          inputs
+        });
+      }
+      return results;
+    });
+
+    res.json({ dialogs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断步骤5 定价弹窗
+router.get('/recon/step5-diag', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    // 1. 当前Tab
+    const tabs = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return { error: 'no editor' };
+      return Array.from(editor.querySelectorAll('.scroll-menu-nav__item')).map(t => ({
+        text: t.textContent.trim().slice(0, 20),
+        active: t.classList.contains('is-active')
+      }));
+    });
+
+    // 2. 截图当前状态
+    await page.screenshot({ path: 'debug-step5-diag.png' });
+
+    // 3. 找并点击"本地展示价"批量按钮
+    const batchBtn = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return null;
+      for (const c of editor.querySelectorAll('.pro-virtual-table__header-cell')) {
+        if (!(c.textContent || '').includes('本地展示价')) continue;
+        for (const btn of c.querySelectorAll('button')) {
+          if ((btn.textContent || '').trim() !== '批量') continue;
+          const r = btn.getBoundingClientRect();
+          if (r.y < 0 || r.x < 0) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+        }
+      }
+      return null;
+    });
+
+    let popupInfo = null;
+    if (batchBtn) {
+      await page.mouse.click(batchBtn.x, batchBtn.y);
+      await new Promise(r => setTimeout(r, 2500));
+      await page.screenshot({ path: 'debug-step5-popup.png' });
+
+      // 4. 诊断弹窗内容
+      popupInfo = await page.evaluate(() => {
+        const dialogs = document.querySelectorAll('.el-dialog, .jx-dialog');
+        for (const d of dialogs) {
+          if (getComputedStyle(d).display === 'none') continue;
+          const text = d.textContent || '';
+          if (!text.includes('本地展示价') && !text.includes('批量修改')) continue;
+          const radios = d.querySelectorAll('input[type="radio"], label.jx-radio, .jx-radio-group label, .el-radio');
+          const inputs = d.querySelectorAll('input[type="text"], input[type="number"]');
+          return {
+            dialogClass: d.className.toString().slice(0, 80),
+            dialogText: text.slice(0, 200),
+            radios: Array.from(radios).map(r => {
+              const rect = r.getBoundingClientRect();
+              return {
+                tag: r.tagName,
+                text: (r.textContent || '').trim().slice(0, 30),
+                class: r.className.toString().slice(0, 60),
+                checked: r.classList?.contains('is-checked') || r.checked || false,
+                y: Math.round(rect.y), x: Math.round(rect.x), w: Math.round(rect.width), h: Math.round(rect.height)
+              };
+            }),
+            inputs: Array.from(inputs).map(i => {
+              const rect = i.getBoundingClientRect();
+              return {
+                value: i.value,
+                placeholder: (i.placeholder || '').slice(0, 30),
+                disabled: i.disabled,
+                class: i.className.toString().slice(0, 60),
+                y: Math.round(rect.y), x: Math.round(rect.x), w: Math.round(rect.width)
+              };
+            }),
+            formItems: Array.from(d.querySelectorAll('.jx-form-item, .el-form-item')).map(fi => ({
+              label: (fi.querySelector('.jx-form-item__label, .el-form-item__label, label')?.textContent || '').trim().slice(0, 30),
+              html: fi.innerHTML.slice(0, 200)
+            }))
+          };
+        }
+        return { error: 'no matching dialog found' };
+      });
+    }
+
+    res.json({ tabs, batchBtn, popupInfo });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断步骤3 Tab和标题
+router.get('/recon/step3-diag', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    // 1. 当前Tab状态
+    const tabs = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return { error: 'no editor panel' };
+      const tabEls = editor.querySelectorAll('.scroll-menu-nav__item, [class*="tab"], [role="tab"]');
+      return Array.from(tabEls).map(t => ({
+        text: t.textContent.trim().slice(0, 20),
+        active: t.classList.contains('is-active') || t.classList.contains('active') || t.getAttribute('aria-selected') === 'true',
+        class: t.className.toString().slice(0, 60)
+      }));
+    });
+
+    // 2. 编辑面板内的input
+    const inputs = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor, .jx-dialog');
+      if (!editor) return { error: 'no editor panel' };
+      const inps = editor.querySelectorAll('input[type="text"], input:not([type])');
+      return Array.from(inps).slice(0, 10).map(inp => ({
+        value: inp.value.slice(0, 50),
+        placeholder: (inp.placeholder || '').slice(0, 30),
+        class: inp.className.toString().slice(0, 60),
+        parentText: inp.closest('.jx-form-item')?.textContent.trim().slice(0, 30) || 'no form-item',
+        id: inp.id,
+        visible: inp.offsetParent !== null
+      }));
+    });
+
+    // 3. 找所有含"标题"的form-item
+    const titleItems = await page.evaluate(() => {
+      const results = [];
+      for (const fi of document.querySelectorAll('.jx-form-item')) {
+        const label = fi.querySelector('.jx-form-item__label');
+        if (!label) continue;
+        const lt = (label.textContent || '').trim();
+        if (lt.includes('标题') || lt.includes('产品')) {
+          const input = fi.querySelector('input');
+          results.push({
+            label: lt.slice(0, 30),
+            hasInput: !!input,
+            inputValue: input ? input.value.slice(0, 50) : null,
+            inputClass: input ? input.className.toString().slice(0, 60) : null,
+            visible: fi.offsetParent !== null
+          });
+        }
+      }
+      return results;
+    });
+
+    await page.screenshot({ path: 'debug-step3-diag.png' });
+    res.json({ tabs, inputs, titleItems });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断新手指南弹窗
+router.get('/recon/guide-diag', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    const results = await page.evaluate(() => {
+      const all = document.querySelectorAll('div, section, aside');
+      const results = [];
+      for (const el of all) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 400 || rect.height < 300) continue;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const text = el.textContent.slice(0, 100);
+        if (text.includes('新手指南') || text.includes('授权店铺') || text.includes('选择平台') || text.includes('Shopee') || text.includes('TikTok Shop')) {
+          const closeBtns = [];
+          for (const b of el.querySelectorAll('button, [class*="close"], [class*="Close"], .el-dialog__headerbtn, .jx-dialog__headerbtn')) {
+            const br = b.getBoundingClientRect();
+            if (br.width > 0) closeBtns.push({ tag: b.tagName, class: b.className.toString().slice(0, 60), text: b.textContent.trim().slice(0, 20), x: Math.round(br.x + br.width/2), y: Math.round(br.y + br.height/2) });
+          }
+          results.push({
+            tag: el.tagName,
+            class: el.className.toString().slice(0, 80),
+            size: Math.round(rect.width) + 'x' + Math.round(rect.height),
+            text: text,
+            closeBtns
+          });
+        }
+      }
+      return results;
+    });
+
+    await page.screenshot({ path: 'debug-guide-popup.png' });
+    res.json({ popups: results, screenshot: 'debug-guide-popup.png' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 临时：诊断虚拟滚动容器
+router.get('/recon/scroll-diag', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: '妙手浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: '未找到妙手页面' });
+
+    // 1. 诊断所有候选容器
+    const info = await page.evaluate(() => {
+      const candidates = ['.vue-recycle-scroller','.pro-virtual-table','.pro-virtual-table__body','#appScrollContainer','.collect-box-content','[class*="scroll"]','[class*="virtual"]'];
+      return candidates.map(sel => {
+        const el = document.querySelector(sel);
+        if (!el) return { sel, found: false };
+        return { sel, found: true, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop, overflow: getComputedStyle(el).overflow, overflowY: getComputedStyle(el).overflowY, cls: el.className.toString().slice(0, 80), tag: el.tagName };
+      });
+    });
+
+    // 2. 尝试滚动 .vue-recycle-scroller
+    const scroll1 = await page.evaluate(() => {
+      const el = document.querySelector('.vue-recycle-scroller');
+      if (!el) return { target: '.vue-recycle-scroller', error: 'not found' };
+      const before = el.scrollTop;
+      el.scrollTop = 800;
+      return { target: '.vue-recycle-scroller', before, after: el.scrollTop, changed: el.scrollTop !== before };
+    });
+
+    await new Promise(r => setTimeout(r, 1000));
+
+    // 3. 如果没变，试 #appScrollContainer
+    let scroll2 = null;
+    if (!scroll1.changed) {
+      scroll2 = await page.evaluate(() => {
+        const el = document.querySelector('#appScrollContainer');
+        if (!el) return { target: '#appScrollContainer', error: 'not found' };
+        const before = el.scrollTop;
+        el.scrollTop = 800;
+        return { target: '#appScrollContainer', before, after: el.scrollTop, changed: el.scrollTop !== before };
+      });
+      await new Promise(r => setTimeout(r, 1000));
+    }
+
+    // 4. 如果还没变，遍历所有能滚动的元素
+    let scroll3 = null;
+    if (!scroll1.changed && (!scroll2 || !scroll2.changed)) {
+      scroll3 = await page.evaluate(() => {
+        const results = [];
+        for (const el of document.querySelectorAll('*')) {
+          if (el.scrollHeight > el.clientHeight + 50 && el.clientHeight > 100) {
+            const before = el.scrollTop;
+            el.scrollTop = 800;
+            if (el.scrollTop !== before) {
+              results.push({ tag: el.tagName, cls: el.className.toString().slice(0, 80), id: el.id, before, after: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
+              el.scrollTop = before; // 恢复
+              if (results.length >= 5) break;
+            }
+          }
+        }
+        return results;
+      });
+    }
+
+    await page.screenshot({ path: 'debug-scroll-test.png' });
+
+    res.json({ containers: info, scroll1, scroll2, scrollableElements: scroll3 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // 临时：侦察上品流程DOM结构
@@ -1300,6 +1735,24 @@ router.get('/listing/progress', (req, res) => {
   res.json(progressManager.getProgress('listing'));
 });
 
+// 步骤顺序和名称（供前端获取）
+router.get('/listing/steps', (req, res) => {
+  res.json({
+    order: miaoshouListing.STEP_ORDER,
+    names: miaoshouListing.STEP_NAMES
+  });
+});
+
+// 跨步骤共享状态（单用户，内存持久化）
+let listingCtx = {};
+
+// 重置共享状态
+router.post('/listing/reset', (req, res) => {
+  listingCtx = {};
+  progressManager.clearProgress('listing');
+  res.json({ success: true, message: '上品状态已重置' });
+});
+
 // 导航到TK采集箱
 router.post('/miaoshou/navigate-to-collection', async (req, res) => {
   try {
@@ -1315,7 +1768,32 @@ router.post('/miaoshou/navigate-to-collection', async (req, res) => {
   }
 });
 
-// 单个商品上品
+// ── 断点式单步执行 ─────────────────────────────────────────
+// POST /api/listing/step/:stepNum  { productIndex }
+// 同步执行，等步骤完成后返回结果
+router.post('/listing/step/:stepNum', async (req, res) => {
+  try {
+    const stepNum = parseInt(req.params.stepNum);
+    if (!miaoshouListing.STEP_NAMES[stepNum]) {
+      return res.status(400).json({ success: false, message: `未知步骤: ${stepNum}` });
+    }
+    const { productIndex = 0 } = req.body;
+
+    const browserCtx = await miaoshouBrowser.getBrowser();
+    if (!browserCtx) return res.status(400).json({ success: false, message: '妙手浏览器未连接' });
+    const pages = browserCtx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
+
+    const result = await miaoshouListing.runStep(stepNum, page, productIndex, listingCtx);
+    res.json(result);
+  } catch (err) {
+    console.error(`[上品API] step ${req.params.stepNum} 失败:`, err.message);
+    res.json({ success: false, step: parseInt(req.params.stepNum), message: err.message });
+  }
+});
+
+// ── 全自动上品（异步，兼容旧前端） ─────────────────────────
 router.post('/miaoshou/list-product', async (req, res) => {
   try {
     const { productIndex = 0 } = req.body;
@@ -1326,6 +1804,7 @@ router.post('/miaoshou/list-product', async (req, res) => {
     if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
 
     // 关键：同步重置进度状态，避免前端轮询看到上一次的 done/error 残留状态
+    listingCtx = {};
     progressManager.clearProgress('listing');
     progressManager.setProgress('listing', 1, 'running', '启动中...');
 
