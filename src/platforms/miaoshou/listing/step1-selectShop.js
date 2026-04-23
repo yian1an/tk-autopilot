@@ -217,11 +217,18 @@ async function step1SelectShop(page, productIndex) {
   }
 
   // ── 1.5 等待预发布类目加载完成（稳定性检查，约定12） ──
+  // 就绪条件（全部满足 + 连续2次稳定）：
+  //   A. 文字不含加载关键词
+  //   B. 与上次轮询文字一致
+  //   C. "编辑"按钮可见且未禁用
+  //   D. 无 loading 图标
+  //   E. 行文字包含 ">"/"＞" —— 类目路径格式"大类>小类"（如"平价饰品>戒指"）。
+  //      类目慢加载时 A-D 可能提前通过但类目仍未出，上品必失败，硬性要求已出现
   console.log('[上品] 1.6 等待产品就绪（预发布类目加载完成）...');
   let prevText = '';
   let stableCount = 0;
   let isReady = false;
-  const maxWait = 60000;
+  const maxWait = 120000;
   const startWait = Date.now();
   let lastState = null;
 
@@ -248,8 +255,9 @@ async function step1SelectShop(page, productIndex) {
     const isStable = state.text === prevText;
     const btnOk = state.editBtnReady;
     const noLoadingIcon = !state.hasLoadingIcon;
+    const hasCategory = state.text.includes('>') || state.text.includes('＞');
 
-    if (!hasLoadingText && isStable && btnOk && noLoadingIcon) {
+    if (!hasLoadingText && isStable && btnOk && noLoadingIcon && hasCategory) {
       stableCount++;
       if (stableCount >= 2) {
         isReady = true;
@@ -262,13 +270,14 @@ async function step1SelectShop(page, productIndex) {
 
     prevText = state.text;
     const elapsed = Math.floor((Date.now() - startWait) / 1000);
-    console.log(`[上品] 1.6 [${elapsed}s] 等待... loadingText=${hasLoadingText} stable=${isStable} btnOk=${btnOk} noIcon=${noLoadingIcon}`);
+    console.log(`[上品] 1.6 [${elapsed}s] 等待... loadingText=${hasLoadingText} stable=${isStable} btnOk=${btnOk} noIcon=${noLoadingIcon} hasCategory=${hasCategory}`);
     await sleep(2000);
   }
 
   if (!isReady) {
     await page.screenshot({ path: 'debug-listing-step1-6-timeout.png' }).catch(() => {});
-    console.log('[上品] 1.6 警告: 60秒后产品仍未就绪，最后状态:', JSON.stringify(lastState));
+    console.error('[上品] 1.6 超时120s, 最后状态:', JSON.stringify(lastState));
+    throw new Error('步骤1.6-类目加载超时（120s）: 商品行未出现类目路径，上品必失败');
   }
 
   await sleep(1500);

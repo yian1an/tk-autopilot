@@ -1454,6 +1454,7 @@ const MS_STEPS = [
   { num: 1,  label: '选择店铺' },
   { num: 2,  label: '打开编辑' },
   { num: 3,  label: '清理标题' },
+  { num: 4,  label: '消除水印' },
   { num: 5,  label: '定价库存' },
   { num: 7,  label: '物流信息' },
   { num: 8,  label: '多国家售卖' },

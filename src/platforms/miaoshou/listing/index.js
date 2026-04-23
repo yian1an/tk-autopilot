@@ -15,6 +15,7 @@ const { CATEGORY_SPECS, getSpecsByTitle, cleanShopNameFromText } = require('./he
 const step1SelectShop   = require('./step1-selectShop');
 const step2OpenEditor   = require('./step2-openEditor');
 const step3CleanTitle   = require('./step3-cleanTitle');
+const step4RemoveLogo   = require('./step4-removeLogo');
 const step5Pricing      = require('./step5-pricing');
 const step7Logistics    = require('./step7-logistics');
 const step8Countries    = require('./step8-countries');
@@ -23,11 +24,11 @@ const step10OtherShops  = require('./step10-otherShops');
 const { step11CloseEditor, step12Publish } = require('./step12-publish');
 
 // 步骤执行顺序（前端自动模式按此顺序依次调用）
-const STEP_ORDER = [1, 2, 3, 5, 7, 8, 9, 10, 11, 12];
+const STEP_ORDER = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12];
 
 // 步骤名称映射
 const STEP_NAMES = {
-  1: '选择店铺', 2: '打开编辑', 3: '清理标题', 5: '定价和库存',
+  1: '选择店铺', 2: '打开编辑', 3: '清理标题', 4: '消除水印', 5: '定价和库存',
   7: '物流信息', 8: '多国家售卖', 9: '保存并同步', 10: '其他店铺',
   11: '关闭编辑', 12: '批量发布'
 };
@@ -49,6 +50,7 @@ async function runStep(stepNum, page, productIndex, ctx = {}) {
         result.productTitle = title;
         break;
       }
+      case 4:  await step4RemoveLogo(page); break;
       case 5:  await step5Pricing(page); break;
       case 7:  await step7Logistics(page, ctx.productTitle || ''); break;
       case 8:  await step8Countries(page); break;

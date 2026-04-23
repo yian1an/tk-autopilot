@@ -887,6 +887,352 @@ router.post('/miaoshou/batch-collect', async (req, res) => {
   }
 });
 
+// 描述区域"批量翻译/处理图片"按钮诊断（基本信息Tab打开时访问 /api/debug/desc-batch-btn）
+router.get('/debug/desc-batch-btn', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.json({ error: '浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('erp.91miaoshou.com'));
+    if (!page) return res.json({ error: '没有打开妙手页面' });
+
+    // 先点"基本信息"Tab
+    await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.scroll-menu-nav__item')) {
+        if ((t.textContent || '').trim().includes('基本信息')) { t.click(); return; }
+      }
+    });
+    await new Promise(r => setTimeout(r, 2000));
+
+    const result = await page.evaluate(() => {
+      // 方法1：找所有包含"批量翻译"或"处理图片"文字的按钮
+      const buttons = document.querySelectorAll('button');
+      const allMatchingButtons = [];
+      for (const b of buttons) {
+        const text = (b.textContent || '').trim();
+        if (text.includes('批量翻译') || text.includes('处理图片')) {
+          const r = b.getBoundingClientRect();
+          allMatchingButtons.push({
+            text: text.slice(0, 40),
+            class: b.className.toString().slice(0, 60),
+            x: Math.round(r.x + r.width / 2),
+            y: Math.round(r.y + r.height / 2),
+            w: Math.round(r.width),
+            visible: r.width > 0 && r.y > 0,
+            disabled: b.disabled
+          });
+        }
+      }
+
+      // 方法2：找产品描述label附近的操作按钮
+      const labels = document.querySelectorAll('.jx-form-item__label, label');
+      const descriptionArea = [];
+      for (const l of labels) {
+        if ((l.textContent || '').includes('产品描述')) {
+          const r = l.getBoundingClientRect();
+          const formItem = l.closest('.jx-form-item');
+          const btns = formItem ? formItem.querySelectorAll('button') : [];
+          descriptionArea.push({
+            labelText: (l.textContent || '').trim().slice(0, 30),
+            labelY: Math.round(r.y),
+            formItemClass: formItem ? formItem.className.toString().slice(0, 60) : null,
+            buttons: Array.from(btns).map(b => ({
+              text: (b.textContent || '').trim().slice(0, 30),
+              class: b.className.toString().slice(0, 60),
+              x: Math.round(b.getBoundingClientRect().x + b.getBoundingClientRect().width / 2),
+              y: Math.round(b.getBoundingClientRect().y + b.getBoundingClientRect().height / 2),
+              visible: b.getBoundingClientRect().width > 0
+            }))
+          });
+        }
+      }
+
+      return { allMatchingButtons, descriptionArea };
+    });
+
+    await page.screenshot({ path: 'debug-desc-batch-btn.png' }).catch(() => {});
+    res.json(result);
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
+// 主图区域全选checkbox诊断（产品图片Tab打开时访问 /api/debug/main-image-checkbox）
+router.get('/debug/main-image-checkbox', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.json({ error: '浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('erp.91miaoshou.com'));
+    if (!page) return res.json({ error: '没有打开妙手页面' });
+
+    const result = await page.evaluate(() => {
+      const headers = document.querySelectorAll('.product-pucture-header, .product-picture-header');
+      const headerResults = [];
+      for (const h of headers) {
+        const r = h.getBoundingClientRect();
+        if (r.width === 0) continue;
+        const children = h.querySelectorAll('label, input, span, div, button');
+        headerResults.push({
+          headerClass: h.className.toString().slice(0, 60),
+          y: Math.round(r.y),
+          text: (h.textContent || '').trim().slice(0, 80),
+          children: Array.from(children).filter(c => c.getBoundingClientRect().width > 0).map(c => ({
+            tag: c.tagName,
+            class: c.className.toString().slice(0, 60),
+            text: (c.textContent || '').trim().slice(0, 30),
+            x: Math.round(c.getBoundingClientRect().x),
+            y: Math.round(c.getBoundingClientRect().y)
+          }))
+        });
+      }
+
+      const selectResults = [];
+      for (const s of document.querySelectorAll('[class*="select"], [class*="check"]')) {
+        const text = (s.textContent || '').trim();
+        if (text.includes('选中') || text.includes('全选') || text.includes('前9张')) {
+          const r = s.getBoundingClientRect();
+          if (r.width > 0 && r.y > 0) {
+            selectResults.push({
+              tag: s.tagName,
+              class: s.className.toString().slice(0, 60),
+              text: text.slice(0, 30),
+              x: Math.round(r.x),
+              y: Math.round(r.y)
+            });
+          }
+        }
+      }
+
+      return { headers: headerResults, selectElements: selectResults };
+    });
+
+    await page.screenshot({ path: 'debug-main-image-checkbox.png' }).catch(() => {});
+    res.json(result);
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
+// 智能消除弹窗DOM诊断（弹窗打开时访问 /api/debug/smart-removal-dialog）
+router.get('/debug/smart-removal-dialog', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.json({ error: '浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('erp.91miaoshou.com'));
+    if (!page) return res.json({ error: '没有打开妙手页面' });
+
+    const result = await page.evaluate(() => {
+      const allElements = document.querySelectorAll('*');
+
+      // 找所有包含"智能消除"直接文本的可见元素
+      const smartRemovalTitle = [];
+      for (const el of allElements) {
+        const ownText = Array.from(el.childNodes)
+          .filter(n => n.nodeType === 3)
+          .map(n => n.textContent.trim())
+          .join('');
+        if (ownText.includes('智能消除')) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0) {
+            smartRemovalTitle.push({
+              tag: el.tagName, class: el.className.toString().slice(0, 80),
+              ownText: ownText.slice(0, 30),
+              x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+              parentTag: el.parentElement?.tagName,
+              parentClass: el.parentElement?.className.toString().slice(0, 60),
+              dialogAncestor: (() => {
+                let p = el;
+                for (let i = 0; i < 10; i++) {
+                  p = p.parentElement;
+                  if (!p) return null;
+                  if (p.className.toString().includes('dialog') || p.className.toString().includes('modal') || p.className.toString().includes('overlay') || p.getAttribute('role') === 'dialog') {
+                    return { tag: p.tagName, class: p.className.toString().slice(0, 80) };
+                  }
+                }
+                return null;
+              })()
+            });
+          }
+        }
+      }
+
+      // 找"去除"相关 checkbox
+      const checkboxes = [];
+      for (const el of allElements) {
+        const ownText = Array.from(el.childNodes)
+          .filter(n => n.nodeType === 3)
+          .map(n => n.textContent.trim())
+          .join('');
+        if (ownText.includes('去除')) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0) {
+            const cb = el.closest('label.el-checkbox, label.jx-checkbox, .el-checkbox, .jx-checkbox');
+            checkboxes.push({
+              tag: el.tagName, class: el.className.toString().slice(0, 80),
+              text: ownText.slice(0, 30),
+              x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width),
+              closestCheckbox: cb ? {
+                tag: cb.tagName, class: cb.className.toString().slice(0, 60),
+                checked: cb.classList.contains('is-checked'),
+                x: Math.round(cb.getBoundingClientRect().x), y: Math.round(cb.getBoundingClientRect().y)
+              } : null
+            });
+          }
+        }
+      }
+
+      return { smartRemovalTitle, checkboxes };
+    });
+
+    await page.screenshot({ path: 'debug-smart-removal-dialog.png' }).catch(() => {});
+    res.json(result);
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
+// Logo消除DOM诊断（编辑面板打开时访问 /api/debug/logo-dom）
+router.get('/debug/logo-dom', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.json({ error: '浏览器未连接' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('erp.91miaoshou.com'));
+    if (!page) return res.json({ error: '没有打开妙手页面' });
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    // 检查编辑面板是否打开
+    const editorOpen = await page.evaluate(() => !!document.querySelector('.collect-box-editor'));
+    if (!editorOpen) return res.json({ error: '编辑面板未打开，请先打开一个商品编辑' });
+
+    const result = {};
+
+    // ── 1. SKU图片区域（销售属性） ──
+    // 先点"销售属性"Tab
+    await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.scroll-menu-nav__item')) {
+        if ((t.textContent || '').trim().includes('销售属性')) { t.click(); return; }
+      }
+    });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-logo-sku.png' }).catch(() => {});
+
+    result.sku = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return { error: 'no-editor' };
+      // 找所有包含"消除水印"/"消除"/"水印"文字的按钮
+      const watermarkBtns = [];
+      for (const b of editor.querySelectorAll('button, a, span, div')) {
+        const text = (b.textContent || '').trim();
+        if (!text.includes('消除') && !text.includes('水印') && !text.includes('去水印')) continue;
+        const r = b.getBoundingClientRect();
+        watermarkBtns.push({
+          tag: b.tagName, class: b.className.toString().slice(0, 80),
+          text: text.slice(0, 30),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          visible: r.width > 0 && r.height > 0 && r.y > 0,
+          parent: b.parentElement ? { tag: b.parentElement.tagName, class: b.parentElement.className.toString().slice(0, 60) } : null
+        });
+      }
+      // 找SKU图片
+      const skuImages = [];
+      for (const img of editor.querySelectorAll('img')) {
+        const src = img.src || '';
+        const r = img.getBoundingClientRect();
+        const parent = img.closest('[class*="sku"], [class*="variant"], [class*="spec"], [class*="sale"]');
+        if (parent && r.width > 30) {
+          skuImages.push({
+            src: src.slice(0, 80), w: Math.round(r.width), h: Math.round(r.height),
+            parentClass: parent.className.toString().slice(0, 60)
+          });
+        }
+      }
+      return { watermarkBtns, skuImages: skuImages.slice(0, 10) };
+    });
+
+    // ── 2. 主图区域（产品图片） ──
+    await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.scroll-menu-nav__item')) {
+        if ((t.textContent || '').trim().includes('产品图片')) { t.click(); return; }
+      }
+    });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-logo-main.png' }).catch(() => {});
+
+    result.mainImage = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return { error: 'no-editor' };
+      const btns = [];
+      for (const b of editor.querySelectorAll('button, a, span, div')) {
+        const text = (b.textContent || '').trim();
+        if (!text.includes('消除') && !text.includes('水印') && !text.includes('去水印')
+            && !text.includes('全选') && !text.includes('批量')) continue;
+        const r = b.getBoundingClientRect();
+        if (r.width < 5 || r.y < 0) continue;
+        btns.push({
+          tag: b.tagName, class: b.className.toString().slice(0, 80),
+          text: text.slice(0, 40),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          visible: r.width > 0 && r.height > 0
+        });
+      }
+      // 图片列表
+      const images = [];
+      for (const img of editor.querySelectorAll('.product-images img, [class*="main-image"] img, [class*="product-img"] img, .jx-upload img, .upload-list img')) {
+        const r = img.getBoundingClientRect();
+        if (r.width > 30) {
+          images.push({ src: (img.src || '').slice(0, 60), w: Math.round(r.width), h: Math.round(r.height) });
+        }
+      }
+      return { buttons: btns, images: images.slice(0, 10) };
+    });
+
+    // ── 3. 描述区域（产品描述） ──
+    await page.evaluate(() => {
+      for (const t of document.querySelectorAll('.scroll-menu-nav__item')) {
+        if ((t.textContent || '').trim().includes('产品描述')) { t.click(); return; }
+      }
+    });
+    await sleep(2000);
+    await page.screenshot({ path: 'debug-logo-desc.png' }).catch(() => {});
+
+    result.description = await page.evaluate(() => {
+      const editor = document.querySelector('.collect-box-editor');
+      if (!editor) return { error: 'no-editor' };
+      const btns = [];
+      for (const b of editor.querySelectorAll('button, a, span, div')) {
+        const text = (b.textContent || '').trim();
+        if (!text.includes('翻译') && !text.includes('处理图片') && !text.includes('消除')
+            && !text.includes('水印') && !text.includes('批量')) continue;
+        const r = b.getBoundingClientRect();
+        if (r.width < 5 || r.y < 0) continue;
+        btns.push({
+          tag: b.tagName, class: b.className.toString().slice(0, 80),
+          text: text.slice(0, 40),
+          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+          visible: r.width > 0 && r.height > 0
+        });
+      }
+      return { buttons: btns };
+    });
+
+    // ── 4. 全局扫描：所有可见的Tab导航项 ──
+    result.tabs = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll('.scroll-menu-nav__item')).map(t => ({
+        text: (t.textContent || '').trim().slice(0, 20),
+        active: t.classList.contains('is-active')
+      }));
+    });
+
+    res.json(result);
+  } catch (err) {
+    res.json({ error: err.message });
+  }
+});
+
 // 路径1采集诊断（临时，可删除）
 router.get('/debug/path1', async (req, res) => {
   try {
