@@ -2,16 +2,22 @@
  * 步骤7：物流信息
  * 物流信息Tab → 重量单位切G → 填重量 → 填长宽高 → 检查COD开关
  */
-const { sleep, progress, clickTab, getSpecsByTitle, clearAndType } = require('./helpers');
+const { sleep, progress, clickTab, getSpecsByCategory, clearAndType } = require('./helpers');
 
-async function step7Logistics(page, productTitle) {
+async function step7Logistics(page) {
   progress(6, '设置物流信息...');
   console.log('[上品] 步骤7: 物流信息');
 
+  // 先从"基本信息"Tab读类目（更稳定，避免受物流Tab的DOM变化影响）
+  await clickTab(page, '基本信息');
+  await sleep(1500);
+  const { categoryText, specs } = await getSpecsByCategory(page);
+  if (!categoryText) {
+    console.log('[上品] 步骤7 警告: 未读到类目，使用default规格');
+  }
+
   await clickTab(page, '物流信息');
   await sleep(2000);
-
-  const specs = getSpecsByTitle(productTitle);
   console.log('[上品] 品类规格:', JSON.stringify(specs));
 
   // 滚动到物流信息区域

@@ -478,7 +478,17 @@ async function doMiaoshouFetch() {
     }));
 
     // Phase 2: batch find similar (auto pipeline, 10分钟超时)
+    // 失败时明确提示用户并中断，避免静默显示"0个可采集"
     if (miaoshouState.allProducts.length > 0) {
+      const abortWithError = (title, detail) => {
+        clearInterval(pollTimer);
+        showToast(title + ': ' + detail, 'error');
+        updateMsProgressStep(7, 'error', title + ': ' + detail);
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><p>${title}: ${detail}</p><p style="margin-top:8px;font-size:13px;color:#888;">如确认无其它任务在跑，可调用 POST /api/reset-find-lock 重置锁后重试</p></div>`;
+        miaoshouState.loading = false;
+        if (btn) { btn.disabled = false; btn.textContent = '开始抓取'; }
+      };
+
       try {
         const controller = new AbortController();
         const fetchTimeout = setTimeout(() => controller.abort(), 600000);
@@ -491,21 +501,26 @@ async function doMiaoshouFetch() {
         clearTimeout(fetchTimeout);
         const batchData = await batchResp.json();
 
-        if (batchData.success && batchData.results) {
-          // 诊断：打印后端返回的结果结构
-          console.log('[找同款] 后端返回结果数:', batchData.results.length);
-          batchData.results.forEach((r, i) => {
-            const fr = r.findResult;
-            console.log(`[找同款] #${i}: status=${fr?.status}, keys=${fr ? Object.keys(fr).join(',') : 'null'}`);
-            if (i < miaoshouState.allProducts.length) {
-              miaoshouState.allProducts[i].findResult = fr;
-            }
-          });
-        } else {
+        if (batchData.error === true || !batchData.success || !batchData.results) {
+          const msg = batchData.message || '未知异常';
           console.error('[找同款] 后端返回异常:', JSON.stringify(batchData).slice(0, 200));
+          abortWithError('找同款失败', msg);
+          return;
         }
+
+        // 诊断：打印后端返回的结果结构
+        console.log('[找同款] 后端返回结果数:', batchData.results.length);
+        batchData.results.forEach((r, i) => {
+          const fr = r.findResult;
+          console.log(`[找同款] #${i}: status=${fr?.status}, keys=${fr ? Object.keys(fr).join(',') : 'null'}`);
+          if (i < miaoshouState.allProducts.length) {
+            miaoshouState.allProducts[i].findResult = fr;
+          }
+        });
       } catch (batchErr) {
         console.error('找同款请求异常:', batchErr.message);
+        abortWithError('找同款请求异常', batchErr.message);
+        return;
       }
     }
 

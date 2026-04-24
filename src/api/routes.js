@@ -782,7 +782,9 @@ router.get('/recon/listing', async (req, res) => {
 
 // 保存热销榜页面引用，供找同款复用
 let miaoshouHotPage = null;
+// 找同款全局锁。模块加载（= 服务启动）即重置为 false
 let isFindingSimilar = false;
+console.log('[找同款] 服务启动，isFindingSimilar 重置为 false');
 
 // 妙手热销商品抓取
 router.post('/miaoshou/hot-products', async (req, res) => {
@@ -806,37 +808,51 @@ router.post('/miaoshou/hot-products', async (req, res) => {
 });
 
 // 妙手批量找同款（长超时，全局锁防并发）
+// 所有退出路径（正常完成/异常/客户端断开/超时）都必须释放锁：用 try/finally + req.on('close')
 router.post('/miaoshou/batch-find-similar', async (req, res) => {
   if (isFindingSimilar) {
     return res.json({ error: true, message: '找同款正在进行中，请等待完成' });
   }
   isFindingSimilar = true;
   req.setTimeout(600000);
+
+  // 客户端断开（abort/超时/窗口关闭）时释放锁，防止服务端长任务继续持锁
+  const releaseOnClose = () => {
+    if (isFindingSimilar) {
+      console.log('[找同款] 连接关闭，释放锁');
+      isFindingSimilar = false;
+    }
+  };
+  req.on('close', releaseOnClose);
+
   try {
     const { products } = req.body || {};
     if (!products || products.length === 0) {
-      isFindingSimilar = false;
       return res.json({ success: true, results: [] });
     }
-
     if (!miaoshouHotPage) {
-      isFindingSimilar = false;
       return res.json({ error: true, message: '请先抓取热销榜' });
     }
 
-    try {
-      const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
-      // 不关闭hotPage——后续采集动作需要复用
-      isFindingSimilar = false;
-      res.json({ success: true, results });
-    } catch (err) {
-      isFindingSimilar = false;
-      throw err;
-    }
+    const results = await miaoshouSimilar.batchFindSimilar(products, miaoshouHotPage);
+    // 不关闭hotPage——后续采集动作需要复用
+    if (!res.headersSent) res.json({ success: true, results });
   } catch (err) {
     logger.error('批量找同款失败', err);
-    res.json({ error: true, message: '找同款失败: ' + err.message });
+    if (!res.headersSent) res.json({ error: true, message: '找同款失败: ' + err.message });
+  } finally {
+    isFindingSimilar = false;
+    req.off('close', releaseOnClose);
+    console.log('[找同款] 锁已释放');
   }
+});
+
+// 手动重置找同款锁（兜底，用于异常情况下前端恢复）
+router.post('/reset-find-lock', (req, res) => {
+  const prev = isFindingSimilar;
+  isFindingSimilar = false;
+  console.log('[找同款] 手动重置锁, 之前状态:', prev);
+  res.json({ success: true, previousState: prev });
 });
 
 // 妙手进度

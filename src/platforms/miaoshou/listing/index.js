@@ -9,7 +9,7 @@
  * ctx 是跨步骤共享状态，由路由层持久化：{ productTitle }
  */
 const progressManager = require('../../../shared/progressManager');
-const { CATEGORY_SPECS, getSpecsByTitle, cleanShopNameFromText } = require('./helpers');
+const { CATEGORY_SPECS, getSpecsByCategory, cleanShopNameFromText } = require('./helpers');
 
 // 步骤模块
 const step1SelectShop   = require('./step1-selectShop');
@@ -52,7 +52,7 @@ async function runStep(stepNum, page, productIndex, ctx = {}) {
       }
       case 4:  await step4RemoveLogo(page); break;
       case 5:  await step5Pricing(page); break;
-      case 7:  await step7Logistics(page, ctx.productTitle || ''); break;
+      case 7:  await step7Logistics(page); break;
       case 8:  await step8Countries(page); break;
       case 9:  await step9SyncShops(page); break;
       case 10: await step10OtherShops(page); break;
@@ -93,7 +93,7 @@ module.exports = {
   runStep,
   STEP_ORDER,
   STEP_NAMES,
-  getSpecsByTitle,
+  getSpecsByCategory,
   cleanShopNameFromText,
   CATEGORY_SPECS
 };
