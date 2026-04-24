@@ -1842,6 +1842,50 @@ router.post('/listing/complete', (req, res) => {
   }
 });
 
+// ── 品类重量尺寸配置（文件存储）──────────────────────────
+const { CATEGORY_SPECS_JSON, reloadCategoryConfig } = require('../platforms/miaoshou/listing/helpers');
+
+router.get('/category-specs', (req, res) => {
+  try {
+    const raw = fs.readFileSync(CATEGORY_SPECS_JSON, 'utf-8');
+    res.json(JSON.parse(raw));
+  } catch (err) {
+    res.status(500).json({ error: true, message: '读取失败: ' + err.message });
+  }
+});
+
+router.post('/category-specs', (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!Array.isArray(body.categories)) {
+      return res.status(400).json({ error: true, message: 'categories 字段必须是数组' });
+    }
+    // 简单字段校验：每行必须有 names（非空数组）、weight/length/width/height（数字 > 0）
+    for (const [i, row] of body.categories.entries()) {
+      if (!Array.isArray(row.names) || row.names.length === 0) {
+        return res.status(400).json({ error: true, message: `第 ${i + 1} 行 names 必须为非空数组` });
+      }
+      for (const k of ['weight', 'length', 'width', 'height']) {
+        if (typeof row[k] !== 'number' || row[k] <= 0) {
+          return res.status(400).json({ error: true, message: `第 ${i + 1} 行 ${k} 必须是正数` });
+        }
+      }
+      if (!Array.isArray(row.aliases)) row.aliases = [];
+    }
+    const json = {
+      version: body.version || 1,
+      updatedAt: new Date().toISOString().slice(0, 10),
+      categories: body.categories
+    };
+    fs.writeFileSync(CATEGORY_SPECS_JSON, JSON.stringify(json, null, 2), 'utf-8');
+    reloadCategoryConfig();
+    res.json({ success: true, count: body.categories.length });
+  } catch (err) {
+    logger.error('保存品类配置失败', err);
+    res.status(500).json({ error: true, message: '保存失败: ' + err.message });
+  }
+});
+
 // 获取过滤规则
 router.get('/rules', (req, res) => {
   try {
@@ -2131,15 +2175,15 @@ router.post('/miaoshou/navigate-to-collection', async (req, res) => {
 });
 
 // ── 断点式单步执行 ─────────────────────────────────────────
-// POST /api/listing/step/:stepNum  { productIndex }
-// 同步执行，等步骤完成后返回结果
+// POST /api/listing/step/:stepNum  { productIndex, params }
+// params: { priceMultiplier, stock, watermarkOptions, defaultDesc }
 router.post('/listing/step/:stepNum', async (req, res) => {
   try {
     const stepNum = parseInt(req.params.stepNum);
     if (!miaoshouListing.STEP_NAMES[stepNum]) {
       return res.status(400).json({ success: false, message: `未知步骤: ${stepNum}` });
     }
-    const { productIndex = 0 } = req.body;
+    const { productIndex = 0, params = {} } = req.body;
 
     const browserCtx = await miaoshouBrowser.getBrowser();
     if (!browserCtx) return res.status(400).json({ success: false, message: '妙手浏览器未连接' });
@@ -2147,6 +2191,8 @@ router.post('/listing/step/:stepNum', async (req, res) => {
     const page = pages.find(p => p.url().includes('collect_box') || p.url().includes('91miaoshou')) || pages[0];
     if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
 
+    // 把 params 合并进 ctx，所有步骤函数从 ctx.params 读取
+    listingCtx.params = Object.assign({}, listingCtx.params || {}, params);
     const result = await miaoshouListing.runStep(stepNum, page, productIndex, listingCtx);
     res.json(result);
   } catch (err) {
@@ -2158,7 +2204,7 @@ router.post('/listing/step/:stepNum', async (req, res) => {
 // ── 全自动上品（异步，兼容旧前端） ─────────────────────────
 router.post('/miaoshou/list-product', async (req, res) => {
   try {
-    const { productIndex = 0 } = req.body;
+    const { productIndex = 0, params = {} } = req.body;
     const ctx = await miaoshouBrowser.getBrowser();
     if (!ctx) return res.status(400).json({ success: false, message: '妙手浏览器未连接' });
     const pages = ctx.pages().filter(p => !p.isClosed());
@@ -2166,15 +2212,13 @@ router.post('/miaoshou/list-product', async (req, res) => {
     if (!page) return res.status(400).json({ success: false, message: '未找到妙手页面' });
 
     // 关键：同步重置进度状态，避免前端轮询看到上一次的 done/error 残留状态
-    listingCtx = {};
+    listingCtx = { params };
     progressManager.clearProgress('listing');
     progressManager.setProgress('listing', 1, 'running', '启动中...');
 
-    // 异步执行，先返回响应
     res.json({ success: true, message: '上品任务已启动' });
 
-    // 后台执行上品流程
-    miaoshouListing.listOneProduct(page, productIndex).then(result => {
+    miaoshouListing.listOneProduct(page, productIndex, params).then(result => {
       console.log('[上品API] 完成:', result.message);
     }).catch(err => {
       console.error('[上品API] 出错:', err.message);

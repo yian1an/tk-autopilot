@@ -34,46 +34,54 @@ const STEP_NAMES = {
 };
 
 // ── 单步执行（同步，等完成后返回结果） ───────────────────────
+// ctx.params：{ priceMultiplier, stock, watermarkOptions, defaultDesc }
 async function runStep(stepNum, page, productIndex, ctx = {}) {
   const name = STEP_NAMES[stepNum] || `步骤${stepNum}`;
+  const params = ctx.params || {};
   progressManager.setProgress('listing', stepNum, 'running', `${name}...`);
-  console.log(`[上品] runStep(${stepNum}): ${name}, productIndex=${productIndex}`);
+  console.log(`[上品] runStep(${stepNum}): ${name}, productIndex=${productIndex}, params=`, JSON.stringify(params));
 
   try {
     let result = {};
+    let stepResult = null;
     switch (stepNum) {
       case 1:  await step1SelectShop(page, productIndex); break;
       case 2:  await step2OpenEditor(page, productIndex); break;
       case 3:  {
-        const title = await step3CleanTitle(page);
+        const title = await step3CleanTitle(page, params);
         ctx.productTitle = title;
         result.productTitle = title;
         break;
       }
-      case 4:  await step4RemoveLogo(page); break;
-      case 5:  await step5Pricing(page); break;
-      case 7:  await step7Logistics(page); break;
-      case 8:  await step8Countries(page); break;
+      case 4:  await step4RemoveLogo(page, params); break;
+      case 5:  await step5Pricing(page, params); break;
+      case 7:  stepResult = await step7Logistics(page); break;
+      case 8:  await step8Countries(page, params); break;
       case 9:  await step9SyncShops(page); break;
-      case 10: await step10OtherShops(page); break;
+      case 10: await step10OtherShops(page, params); break;
       case 11: await step11CloseEditor(page); break;
       case 12: await step12Publish(page, productIndex); break;
       default: throw new Error('未知步骤: ' + stepNum);
     }
 
+    // 步骤可返回 { warning } 表示"完成但有警告"（例如步骤7类目未命中）
+    if (stepResult && stepResult.warning) {
+      progressManager.setProgress('listing', stepNum, 'warn', `${name} 完成（${stepResult.warning}）`);
+      return { success: true, step: stepNum, warning: stepResult.warning, message: `${name} 完成（${stepResult.warning}）`, ...result };
+    }
     progressManager.setProgress('listing', stepNum, 'done', `${name} 完成`);
     return { success: true, step: stepNum, message: `${name} 完成`, ...result };
   } catch (error) {
     console.error(`[上品] runStep(${stepNum}) 失败:`, error.message);
     await page.screenshot({ path: `debug-listing-step${stepNum}-error.png` }).catch(() => {});
     progressManager.setProgress('listing', stepNum, 'error', error.message);
-    throw error; // 让路由层处理响应
+    throw error;
   }
 }
 
 // ── 全自动流程 ───────────────────────────────────────────
-async function listOneProduct(page, productIndex) {
-  const ctx = { productTitle: '' };
+async function listOneProduct(page, productIndex, params = {}) {
+  const ctx = { productTitle: '', params };
 
   try {
     for (const stepNum of STEP_ORDER) {

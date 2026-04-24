@@ -6,13 +6,19 @@
  */
 const { sleep, progress, clickTab, dismissSuccessDialogs } = require('./helpers');
 
-async function step4RemoveLogo(page) {
-  progress(4, '消除水印...');
-  console.log('[上品] 步骤4: 消除水印');
+// 默认智能消除弹窗要勾选的 checkbox 文字
+const DEFAULT_WATERMARK_OPTIONS = ['去除水印', '去除logo'];
 
-  await step4a_descWatermark(page);
-  await step4b_skuWatermark(page);
-  await step4c_mainImageWatermark(page);
+async function step4RemoveLogo(page, params = {}) {
+  const watermarkOptions = Array.isArray(params.watermarkOptions) && params.watermarkOptions.length > 0
+    ? params.watermarkOptions
+    : DEFAULT_WATERMARK_OPTIONS;
+  progress(4, '消除水印...');
+  console.log('[上品] 步骤4: 消除水印 options=', JSON.stringify(watermarkOptions));
+
+  await step4a_descWatermark(page, watermarkOptions);
+  await step4b_skuWatermark(page, watermarkOptions);
+  await step4c_mainImageWatermark(page, watermarkOptions);
 
   await page.screenshot({ path: 'debug-listing-step4-done.png' }).catch(() => {});
   console.log('[上品] 步骤4 ✓ 完成');
@@ -21,7 +27,8 @@ async function step4RemoveLogo(page) {
 // ── 通用：处理"智能消除"弹窗 → 勾选选项 → 开始消除 → 等待完成 ──
 // 弹窗容器：通过 span.jx-dialog__title 文字="智能消除" 向上找 .jx-dialog
 // checkbox：label.jx-checkbox.pro-checkbox，文字在 span.jx-checkbox__label
-async function handleSmartRemovalDialog(page, label) {
+// targets: 要勾选的 checkbox 文字数组（可能是 ['去除水印', '去除logo'] 或用户自定义）
+async function handleSmartRemovalDialog(page, label, targets = DEFAULT_WATERMARK_OPTIONS) {
   // 1. 等待"智能消除"弹窗出现（最多8秒）
   let dialogFound = false;
   for (let wait = 0; wait < 16; wait++) {
@@ -44,8 +51,7 @@ async function handleSmartRemovalDialog(page, label) {
   console.log(`[上品] ${label}: 智能消除弹窗已打开`);
   await page.screenshot({ path: `debug-listing-${label}-dialog.png` }).catch(() => {});
 
-  // 2. 找到弹窗容器，勾选"去除水印"和"去除logo"
-  const targets = ['去除水印', '去除logo'];
+  // 2. 勾选传入的 targets（默认"去除水印"+"去除logo"）
   for (const targetText of targets) {
     const cbInfo = await page.evaluate((txt) => {
       // 通过 span.jx-checkbox__label 的文字定位
@@ -237,7 +243,7 @@ async function handleSmartRemovalDialog(page, label) {
 }
 
 // ── 4a: 描述图消除水印 ──
-async function step4a_descWatermark(page) {
+async function step4a_descWatermark(page, watermarkOptions = DEFAULT_WATERMARK_OPTIONS) {
   console.log('[上品] 4a: 描述图消除水印');
 
   // 1. 点击"基本信息"Tab
@@ -348,7 +354,7 @@ async function step4a_descWatermark(page) {
   await sleep(1000);
 
   // 6-10. 复用智能消除弹窗处理（勾选 → 开始消除 → 等待预览 → 确认并保存）
-  await handleSmartRemovalDialog(page, '4a');
+  await handleSmartRemovalDialog(page, '4a', watermarkOptions);
 
   // 11. 回到"批量翻译/处理图片"弹窗，点击"保存"
   await sleep(2000);
@@ -414,7 +420,7 @@ async function step4a_descWatermark(page) {
 }
 
 // ── 4b: SKU图消除水印 ──
-async function step4b_skuWatermark(page) {
+async function step4b_skuWatermark(page, watermarkOptions = DEFAULT_WATERMARK_OPTIONS) {
   console.log('[上品] 4b: SKU图消除水印');
 
   // 1. 点击"销售属性"Tab
@@ -495,14 +501,14 @@ async function step4b_skuWatermark(page) {
   await sleep(1000);
 
   // 6. 处理智能消除弹窗 → 等待完成
-  await handleSmartRemovalDialog(page, '4b');
+  await handleSmartRemovalDialog(page, '4b', watermarkOptions);
 
   await page.screenshot({ path: 'debug-listing-step4b-done.png' }).catch(() => {});
   console.log('[上品] 4b: SKU图消除水印 ✓');
 }
 
 // ── 4c: 主图消除水印 ──
-async function step4c_mainImageWatermark(page) {
+async function step4c_mainImageWatermark(page, watermarkOptions = DEFAULT_WATERMARK_OPTIONS) {
   console.log('[上品] 4c: 主图消除水印');
 
   // 1. 点击"产品图片"Tab
@@ -599,7 +605,7 @@ async function step4c_mainImageWatermark(page) {
   await sleep(1000);
 
   // 5. 处理智能消除弹窗 → 等待完成
-  await handleSmartRemovalDialog(page, '4c');
+  await handleSmartRemovalDialog(page, '4c', watermarkOptions);
 
   await page.screenshot({ path: 'debug-listing-step4c-done.png' }).catch(() => {});
   console.log('[上品] 4c: 主图消除水印 ✓');

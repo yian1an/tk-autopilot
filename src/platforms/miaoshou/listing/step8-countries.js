@@ -7,7 +7,9 @@
 const { sleep, progress, clickTab, dismissSuccessDialogs, findBatchBtnInCountryDialog } = require('./helpers');
 
 // ── 单个国家的库存设置（也被 step10 复用） ──
-async function setCountryStock99(page) {
+// stock: 目标库存数字或字符串，默认 99（保留旧行为）
+async function setCountryStock99(page, stock = 99) {
+  const stockStr = String(stock);
   // 点击"多国家售卖"Tab确保区域可见
   await clickTab(page, '多国家售卖');
   await sleep(1000);
@@ -364,7 +366,7 @@ async function setCountryStock99(page) {
       await page.keyboard.press('Meta+A').catch(() => {});
       await page.keyboard.press('Delete').catch(() => {});
       await sleep(200);
-      await page.keyboard.type('99', { delay: 50 });
+      await page.keyboard.type(stockStr, { delay: 50 });
       await sleep(500);
     }
 
@@ -378,11 +380,10 @@ async function setCountryStock99(page) {
     }, { x: inputPos.x, y: inputPos.y });
 
     // 方式B: 如果 keyboard.type 失败，用 DOM setter 直接设值
-    if (afterTypeVal !== '99') {
+    if (afterTypeVal !== stockStr) {
       console.log('[上品] keyboard.type 未成功(值=' + afterTypeVal + ')，改用 DOM setter');
-      await page.evaluate(() => {
+      await page.evaluate((targetVal) => {
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-        // 找最后一个可见的库存弹窗
         let targetDialog = null;
         for (const d of document.querySelectorAll('.el-dialog, .jx-dialog')) {
           const style = getComputedStyle(d);
@@ -397,15 +398,14 @@ async function setCountryStock99(page) {
           if (['hidden', 'radio', 'checkbox'].includes(inp.type)) continue;
           if (inp.classList.contains('jx-select__input')) continue;
           if (inp.disabled) continue;
-          setter.call(inp, '99');
+          setter.call(inp, targetVal);
           inp.dispatchEvent(new Event('input', { bubbles: true }));
           inp.dispatchEvent(new Event('change', { bubbles: true }));
           return;
         }
-      });
+      }, stockStr);
       await sleep(500);
 
-      // 再次读回
       afterTypeVal = await page.evaluate((pos) => {
         const el = document.elementFromPoint(pos.x, pos.y);
         if (!el) return null;
@@ -415,9 +415,9 @@ async function setCountryStock99(page) {
       console.log('[上品] DOM setter 后读回:', afterTypeVal);
     }
 
-    if (afterTypeVal !== '99') {
+    if (afterTypeVal !== stockStr) {
       await page.screenshot({ path: `debug-listing-country-${i}-stock-verify-error.png` }).catch(() => {});
-      throw new Error(`国家${i}-库存输入验证失败: 期望"99", 实际"${afterTypeVal}"`);
+      throw new Error(`国家${i}-库存输入验证失败: 期望"${stockStr}", 实际"${afterTypeVal}"`);
     }
     console.log('[上品] 库存输入验证通过 ✓');
 
@@ -499,9 +499,10 @@ async function setCountryStock99(page) {
   }
 }
 
-async function step8Countries(page) {
+async function step8Countries(page, params = {}) {
+  const stock = params.stock ?? 99;
   progress(7, '设置多国家售卖...');
-  console.log('[上品] 步骤8: 多国家售卖');
+  console.log('[上品] 步骤8: 多国家售卖, stock=' + stock);
 
   const editorOpen = await page.evaluate(() => !!document.querySelector('.collect-box-editor'));
   if (!editorOpen) throw new Error('步骤8-编辑面板已关闭');
@@ -552,7 +553,7 @@ async function step8Countries(page) {
   await page.screenshot({ path: 'debug-listing-step8-area.png' }).catch(() => {});
 
   // 设置每个国家的库存（失败直接报错，不吞异常）
-  await setCountryStock99(page);
+  await setCountryStock99(page, stock);
 
   await page.screenshot({ path: 'debug-listing-step8-final.png' }).catch(() => {});
   console.log('[上品] 步骤8 ✓ 完成');

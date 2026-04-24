@@ -2,9 +2,13 @@
  * 上品流程 — 通用工具函数
  * 所有步骤文件共享的辅助逻辑
  */
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
-const config = require(require('path').join(__dirname, '../../../../config/default.json'));
+const config = require(path.join(__dirname, '../../../../config/default.json'));
 const progressManager = require('../../../shared/progressManager');
+
+const CATEGORY_SPECS_JSON = path.join(__dirname, '../../../../data/category-specs.json');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -97,43 +101,81 @@ const CATEGORY_ALIASES = {
   '领带':   ['necktie', 'dasi', 'เนคไท']
 };
 
+// ── 运行期类目配置：优先 data/category-specs.json，落不到时用上方 baked-in 常量 ──
+// 缓存展平后的 { specs: {name: spec}, aliases: {name: [alias,...]} }
+// reloadCategoryConfig() 在 POST 保存后调用以刷新缓存
+let _runtimeCategoryConfig = null;
+
+function _flattenJsonConfig(json) {
+  const specs = {};
+  const aliases = {};
+  for (const row of (json.categories || [])) {
+    const spec = { weight: row.weight, length: row.length, width: row.width, height: row.height };
+    const names = Array.isArray(row.names) ? row.names : [];
+    const rowAliases = Array.isArray(row.aliases) ? row.aliases.map(a => String(a).toLowerCase()) : [];
+    for (const n of names) specs[n] = spec;
+    if (names.length > 0) aliases[names[0]] = rowAliases;
+  }
+  specs['default'] = { weight: 80, length: 12, width: 15, height: 2 };
+  return { specs, aliases };
+}
+
+function loadCategoryConfig() {
+  if (_runtimeCategoryConfig) return _runtimeCategoryConfig;
+  try {
+    const raw = fs.readFileSync(CATEGORY_SPECS_JSON, 'utf-8');
+    const json = JSON.parse(raw);
+    _runtimeCategoryConfig = _flattenJsonConfig(json);
+    console.log(`[类目] 已从 JSON 加载 ${Object.keys(_runtimeCategoryConfig.specs).length - 1} 个品类名`);
+  } catch (err) {
+    console.log('[类目] JSON 加载失败，使用 baked-in 默认:', err.message);
+    _runtimeCategoryConfig = { specs: CATEGORY_SPECS, aliases: CATEGORY_ALIASES };
+  }
+  return _runtimeCategoryConfig;
+}
+
+function reloadCategoryConfig() {
+  _runtimeCategoryConfig = null;
+  return loadCategoryConfig();
+}
+
 // 从类目文字映射到 specs
 // 支持格式：
 //   - "平价饰品>戒指" / "发饰>头箍"       (层级，取 ">" 后叶子)
 //   - "帽子 (Topi)" / "项链 (Rantai Leher)" (中文 + 括号本地)
 //   - "Topi" / "Kalung"                    (只本地语言)
+// 返回 { specs, matched }：matched=true 表示命中品类，false 表示落到 default
 function getSpecsByCategoryText(categoryText) {
-  if (!categoryText) return CATEGORY_SPECS['default'];
+  const { specs: SPECS, aliases: ALIASES } = loadCategoryConfig();
+  if (!categoryText) return { specs: SPECS['default'], matched: false };
   const raw = String(categoryText).trim();
-  // 1. 取 ">" 后叶子
   let leaf = raw;
   if (raw.includes('>'))        leaf = raw.split('>').pop().trim();
   else if (raw.includes('＞')) leaf = raw.split('＞').pop().trim();
-  // 2. 拆括号："帽子 (Topi)" → zh="帽子", local="Topi"
   let zh = leaf, local = '';
   const m = leaf.match(/^(.+?)\s*[\(（](.+?)[\)）]\s*$/);
   if (m) { zh = m[1].trim(); local = m[2].trim(); }
 
   // 3. 中文部分关键词匹配
-  for (const key of Object.keys(CATEGORY_SPECS)) {
+  for (const key of Object.keys(SPECS)) {
     if (key === 'default') continue;
     if (zh.includes(key)) {
       console.log(`[上品] 类目匹配: "${raw}" → zh="${zh}" → "${key}"`);
-      return CATEGORY_SPECS[key];
+      return { specs: SPECS[key], matched: true, matchedKey: key };
     }
   }
-  // 4. 本地语言别名匹配（若括号里有本地，优先它；否则整段转小写找）
+  // 4. 本地语言别名匹配
   const localLower = (local || leaf).toLowerCase();
-  for (const [key, aliases] of Object.entries(CATEGORY_ALIASES)) {
-    for (const a of aliases) {
+  for (const [key, aliasArr] of Object.entries(ALIASES)) {
+    for (const a of aliasArr) {
       if (localLower.includes(a)) {
         console.log(`[上品] 类目匹配: "${raw}" → local="${local || leaf}" → alias="${a}" → "${key}"`);
-        return CATEGORY_SPECS[key];
+        return { specs: SPECS[key], matched: true, matchedKey: key };
       }
     }
   }
   console.log(`[上品] 类目匹配: "${raw}" → 无匹配, 使用 default`);
-  return CATEGORY_SPECS['default'];
+  return { specs: SPECS['default'], matched: false };
 }
 
 // 从编辑面板读取"类目"字段的值
@@ -164,9 +206,9 @@ async function getSpecsByCategory(page) {
     }
     return '';
   });
-  const specs = getSpecsByCategoryText(categoryText);
-  console.log('[上品] 类目读取:', JSON.stringify(categoryText), '→ specs:', JSON.stringify(specs));
-  return { categoryText, specs };
+  const result = getSpecsByCategoryText(categoryText);
+  console.log('[上品] 类目读取:', JSON.stringify(categoryText), '→ specs:', JSON.stringify(result));
+  return { categoryText, specs: result.specs, matched: result.matched, matchedKey: result.matchedKey };
 }
 
 // ── Qwen AI 标题清理 ──────────────────────────────────────
@@ -583,6 +625,9 @@ module.exports = {
   progress,
   CATEGORY_SPECS,
   CATEGORY_ALIASES,
+  CATEGORY_SPECS_JSON,
+  loadCategoryConfig,
+  reloadCategoryConfig,
   getSpecsByCategory,
   getSpecsByCategoryText,
   cleanShopNameFromText,

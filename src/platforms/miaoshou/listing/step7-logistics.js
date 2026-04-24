@@ -11,14 +11,21 @@ async function step7Logistics(page) {
   // 先从"基本信息"Tab读类目（更稳定，避免受物流Tab的DOM变化影响）
   await clickTab(page, '基本信息');
   await sleep(1500);
-  const { categoryText, specs } = await getSpecsByCategory(page);
+  const { categoryText, specs, matched, matchedKey } = await getSpecsByCategory(page);
+  // 软警告：类目读不到或未匹配 → 使用 default（80g/12×15×2），继续流程
+  // 返回的 warning 字段让上层 runStep 标记"已完成但有警告"，前端显示黄色
+  let warning = null;
   if (!categoryText) {
-    console.log('[上品] 步骤7 警告: 未读到类目，使用default规格');
+    warning = '未读到类目字段，使用default规格';
+    console.log('[上品] 步骤7 警告:', warning);
+  } else if (!matched) {
+    warning = `类目"${categoryText}"在配置中未匹配到，使用default规格`;
+    console.log('[上品] 步骤7 警告:', warning);
   }
 
   await clickTab(page, '物流信息');
   await sleep(2000);
-  console.log('[上品] 品类规格:', JSON.stringify(specs));
+  console.log('[上品] 品类规格:', JSON.stringify(specs), 'matched=', matched, 'matchedKey=', matchedKey);
 
   // 滚动到物流信息区域
   await page.evaluate(() => {
@@ -176,7 +183,8 @@ async function step7Logistics(page) {
   console.log('[上品] 7.4 验证物流:', JSON.stringify(step7Verify));
 
   await page.screenshot({ path: 'debug-listing-step7.png' }).catch(() => {});
-  console.log('[上品] 步骤7 ✓ 完成');
+  console.log('[上品] 步骤7 ✓ 完成', warning ? `(带警告: ${warning})` : '');
+  return { warning };
 }
 
 module.exports = step7Logistics;

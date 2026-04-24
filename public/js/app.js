@@ -1478,10 +1478,26 @@ const MS_STEPS = [
   { num: 11, label: '关闭编辑' },
   { num: 12, label: '批量发布' },
 ];
-// 每个步骤的状态：'pending' | 'running' | 'done' | 'error'
+// 每个步骤的状态：'pending' | 'running' | 'done' | 'error' | 'warn'
 let msStepStates = {};
-let msStepErrors = {};
+let msStepErrors = {};  // step → error 或 warning 文字
 let msProductIndex = 0;
+
+// 上品参数（页面刷新重置为默认）
+const MS_WATERMARK_ALL = ['去除水印', '去除logo', '去除文字'];
+const MS_DESC_DEFAULT = 'All products in this store are shipped from China, with an estimated delivery time of about 12 days. If you have any questions, please contact customer service. Thank you~';
+let listingParams = {
+  priceMultiplier: 1.8,
+  stock: 99,
+  watermarkOptions: ['去除水印', '去除logo'],
+  defaultDesc: MS_DESC_DEFAULT
+};
+// 参数折叠面板展开状态（跨 re-render 保留）
+let msParamsOpen = false;
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 function msResetSteps() {
   msStepStates = {};
@@ -1508,25 +1524,63 @@ function renderMiaoshouListingPanel() {
     let icon = '';
     let extra = '';
     if (state === 'done')    { btnClass += ' ms-step-done';    icon = '&check; '; }
+    else if (state === 'warn')    { btnClass += ' ms-step-warn';    icon = '&#9888; '; }
     else if (state === 'running') { btnClass += ' ms-step-running'; icon = '&hellip; '; extra = ' disabled'; }
     else if (state === 'error')   { btnClass += ' ms-step-error';   icon = '&times; '; }
     if (miaoshouListingActive && state !== 'running') extra = ' disabled';
-    return `<button class="${btnClass}" data-step="${s.num}"${extra}>${icon}${s.num}. ${s.label}</button>`;
+    const title = (state === 'warn' || state === 'error') && msStepErrors[s.num]
+      ? ` title="${escapeHtml(msStepErrors[s.num])}"` : '';
+    return `<button class="${btnClass}" data-step="${s.num}"${extra}${title}>${icon}${s.num}. ${s.label}</button>`;
   }).join('');
 
   // 错误信息显示
   const errorStep = MS_STEPS.find(s => msStepStates[s.num] === 'error');
   const errorHtml = errorStep
     ? `<div id="ms-step-error" style="margin-top:10px;padding:10px 14px;background:var(--bg-error, #fef2f2);border:1px solid var(--accent-red);border-radius:8px;font-size:13px;color:var(--accent-red);word-break:break-all">
-        <strong>步骤${errorStep.num} ${errorStep.label} 失败:</strong> ${msStepErrors[errorStep.num]}
+        <strong>步骤${errorStep.num} ${errorStep.label} 失败:</strong> ${escapeHtml(msStepErrors[errorStep.num])}
       </div>`
     : '';
 
-  // 全部完成
-  const allDone = MS_STEPS.every(s => msStepStates[s.num] === 'done');
+  // 警告信息（步骤完成但有警告，如步骤7类目未匹配）
+  const warnSteps = MS_STEPS.filter(s => msStepStates[s.num] === 'warn');
+  const warnHtml = warnSteps.length > 0
+    ? `<div style="margin-top:10px;padding:10px 14px;background:rgba(245,158,11,0.08);border:1px solid #f59e0b;border-radius:8px;font-size:13px;color:#b45309;word-break:break-all">
+        ${warnSteps.map(s => `<div><strong>步骤${s.num} ${s.label}:</strong> ${escapeHtml(msStepErrors[s.num] || '')}</div>`).join('')}
+      </div>`
+    : '';
+
+  const allDone = MS_STEPS.every(s => msStepStates[s.num] === 'done' || msStepStates[s.num] === 'warn');
   const doneHtml = allDone
     ? '<div style="margin-top:10px;padding:10px 14px;background:var(--bg-success, #f0fdf4);border:1px solid var(--accent-green);border-radius:8px;font-size:13px;color:var(--accent-green);font-weight:bold">全部步骤完成</div>'
     : '';
+
+  // 参数设置折叠面板
+  const wmOpts = listingParams.watermarkOptions || [];
+  const paramsHtml = `
+    <details class="ms-params"${msParamsOpen ? ' open' : ''}>
+      <summary>⚙️ 参数设置（默认值，页面刷新重置）</summary>
+      <div class="ms-params-grid">
+        <label>
+          价格倍率
+          <input type="number" id="ms-param-price" step="0.1" min="0.1" value="${listingParams.priceMultiplier}" ${miaoshouListingActive ? 'disabled' : ''}>
+        </label>
+        <label>
+          库存数量
+          <input type="number" id="ms-param-stock" min="1" step="1" value="${listingParams.stock}" ${miaoshouListingActive ? 'disabled' : ''}>
+        </label>
+        <div class="ms-params-wm">
+          <span style="font-size:12px;color:var(--text-secondary);margin-right:6px">消除水印选项:</span>
+          ${MS_WATERMARK_ALL.map(opt => `
+            <label><input type="checkbox" class="ms-param-wm" value="${escapeHtml(opt)}" ${wmOpts.includes(opt) ? 'checked' : ''} ${miaoshouListingActive ? 'disabled' : ''}> ${escapeHtml(opt)}</label>
+          `).join('')}
+        </div>
+        <label class="ms-params-desc">
+          产品描述默认文字（步骤3c，商品描述为空时填入）
+          <textarea id="ms-param-desc" rows="3" ${miaoshouListingActive ? 'disabled' : ''}>${escapeHtml(listingParams.defaultDesc)}</textarea>
+        </label>
+      </div>
+    </details>
+  `;
 
   return `
     <div class="panel" style="margin-bottom:20px">
@@ -1546,10 +1600,12 @@ function renderMiaoshouListingPanel() {
           </label>
           <button class="btn btn-sm" id="btn-ms-reset" style="margin-left:auto;color:var(--text-secondary)">重置</button>
         </div>
+        ${paramsHtml}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px" id="ms-step-buttons">
           ${stepBtnsHtml}
         </div>
         ${errorHtml}
+        ${warnHtml}
         ${doneHtml}
       </div>
     </div>`;
@@ -1609,6 +1665,31 @@ function bindMiaoshouListingEvents() {
       }
     });
   }
+
+  // 参数设置 — 输入时即时同步到 listingParams
+  const priceInput = document.getElementById('ms-param-price');
+  if (priceInput) priceInput.addEventListener('input', () => {
+    const v = parseFloat(priceInput.value);
+    if (!isNaN(v) && v > 0) listingParams.priceMultiplier = v;
+  });
+  const stockInput = document.getElementById('ms-param-stock');
+  if (stockInput) stockInput.addEventListener('input', () => {
+    const v = parseInt(stockInput.value);
+    if (!isNaN(v) && v >= 1) listingParams.stock = v;
+  });
+  const descInput = document.getElementById('ms-param-desc');
+  if (descInput) descInput.addEventListener('input', () => {
+    listingParams.defaultDesc = descInput.value;
+  });
+  document.querySelectorAll('input.ms-param-wm').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const checked = Array.from(document.querySelectorAll('input.ms-param-wm:checked')).map(c => c.value);
+      listingParams.watermarkOptions = checked;
+    });
+  });
+  // 记忆参数面板开/合状态
+  const paramsDetails = document.querySelector('.ms-params');
+  if (paramsDetails) paramsDetails.addEventListener('toggle', () => { msParamsOpen = paramsDetails.open; });
 }
 
 // 执行单个步骤
@@ -1623,10 +1704,15 @@ async function msRunSingleStep(stepNum) {
   try {
     const r = await apiRequest(`/listing/step/${stepNum}`, {
       method: 'POST',
-      body: JSON.stringify({ productIndex: idx })
+      body: JSON.stringify({ productIndex: idx, params: listingParams })
     });
     if (r.success) {
-      msStepStates[stepNum] = 'done';
+      if (r.warning) {
+        msStepStates[stepNum] = 'warn';
+        msStepErrors[stepNum] = r.warning;
+      } else {
+        msStepStates[stepNum] = 'done';
+      }
     } else {
       msStepStates[stepNum] = 'error';
       msStepErrors[stepNum] = r.message || '未知错误';
@@ -1656,15 +1742,20 @@ async function msRunAutoFrom(startStep) {
     try {
       const r = await apiRequest(`/listing/step/${s.num}`, {
         method: 'POST',
-        body: JSON.stringify({ productIndex: idx })
+        body: JSON.stringify({ productIndex: idx, params: listingParams })
       });
       if (r.success) {
-        msStepStates[s.num] = 'done';
+        if (r.warning) {
+          msStepStates[s.num] = 'warn';
+          msStepErrors[s.num] = r.warning;
+        } else {
+          msStepStates[s.num] = 'done';
+        }
       } else {
         msStepStates[s.num] = 'error';
         msStepErrors[s.num] = r.message || '未知错误';
         msRefreshPanel();
-        break; // 失败即停
+        break; // 失败即停（warn 不停）
       }
     } catch (e) {
       msStepStates[s.num] = 'error';
@@ -2014,6 +2105,13 @@ function renderRules(container) {
         <div class="loading-overlay"><div class="spinner"></div>加载中...</div>
       </div>
     </div>
+
+    <div class="panel" style="margin-top:12px">
+      <div class="panel-header"><h3>品类重量尺寸配置</h3></div>
+      <div id="category-specs-section" style="padding:16px 20px">
+        <div class="loading-overlay"><div class="spinner"></div>加载中...</div>
+      </div>
+    </div>
   `;
 
   // Checkbox toggle
@@ -2053,6 +2151,8 @@ function renderRules(container) {
 
   // Load aesthetic section
   loadAestheticSection();
+  // Load category-specs section
+  loadCategorySpecsSection();
 }
 
 async function loadAestheticSection() {
@@ -2105,6 +2205,120 @@ async function loadAestheticSection() {
     });
   } catch {
     section.innerHTML = '<p style="color:var(--text-muted)">加载失败</p>';
+  }
+}
+
+// ── 品类重量尺寸配置编辑器 ─────────────────────────────
+// 数据格式：{ categories: [{ names:[...], weight, length, width, height, aliases:[...] }] }
+let categorySpecsState = { categories: [] };
+
+async function loadCategorySpecsSection() {
+  const section = document.getElementById('category-specs-section');
+  if (!section) return;
+  try {
+    const data = await apiRequest('/category-specs');
+    categorySpecsState.categories = Array.isArray(data.categories) ? data.categories : [];
+    renderCategorySpecsEditor();
+  } catch {
+    section.innerHTML = '<p style="color:var(--text-muted)">加载失败</p>';
+  }
+}
+
+function renderCategorySpecsEditor() {
+  const section = document.getElementById('category-specs-section');
+  if (!section) return;
+  const rows = categorySpecsState.categories.map((row, i) => `
+    <tr data-idx="${i}">
+      <td>
+        <input class="cs-names" type="text" value="${escapeHtml((row.names || []).join('/'))}" placeholder="如：手镯/手链">
+      </td>
+      <td><input class="cs-weight" type="number" min="1" value="${row.weight || 0}"></td>
+      <td><input class="cs-length" type="number" min="1" value="${row.length || 0}"></td>
+      <td><input class="cs-width"  type="number" min="1" value="${row.width  || 0}"></td>
+      <td><input class="cs-height" type="number" min="1" value="${row.height || 0}"></td>
+      <td>
+        <input class="cs-aliases" type="text" value="${escapeHtml((row.aliases || []).join(', '))}" placeholder="bracelet, gelang, ...">
+      </td>
+      <td><button class="btn btn-sm cs-del" title="删除">×</button></td>
+    </tr>
+  `).join('');
+  section.innerHTML = `
+    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px">
+      妙手类目匹配品类名后，使用对应重量和尺寸填入"步骤7 物流信息"。类目名称用 <strong>/</strong> 分隔多个中文同义词，别名用 <strong>逗号</strong> 分隔本地语言（大小写不敏感）。
+    </p>
+    <div style="overflow-x:auto">
+      <table class="cs-table" style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead>
+          <tr>
+            <th style="text-align:left;padding:6px">品类名称（中文，/分隔）</th>
+            <th>重量(g)</th>
+            <th>长(cm)</th>
+            <th>宽(cm)</th>
+            <th>高(cm)</th>
+            <th style="text-align:left;padding:6px">别名（多语言，逗号分隔）</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="cs-tbody">${rows}</tbody>
+      </table>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn btn-sm" id="cs-add">+ 添加品类</button>
+      <button class="btn btn-save btn-sm" id="cs-save" style="margin-left:auto">保存配置</button>
+      <button class="btn btn-sm" id="cs-reload">重新加载</button>
+    </div>
+  `;
+
+  section.querySelectorAll('.cs-del').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const tr = e.target.closest('tr');
+      const idx = parseInt(tr.dataset.idx);
+      categorySpecsState.categories.splice(idx, 1);
+      renderCategorySpecsEditor();
+    });
+  });
+  document.getElementById('cs-add').addEventListener('click', () => {
+    categorySpecsState.categories.push({ names: [], weight: 80, length: 12, width: 15, height: 2, aliases: [] });
+    renderCategorySpecsEditor();
+  });
+  document.getElementById('cs-reload').addEventListener('click', loadCategorySpecsSection);
+  document.getElementById('cs-save').addEventListener('click', saveCategorySpecs);
+}
+
+async function saveCategorySpecs() {
+  const tbody = document.getElementById('cs-tbody');
+  if (!tbody) return;
+  const rows = [];
+  for (const tr of tbody.querySelectorAll('tr')) {
+    const namesText = tr.querySelector('.cs-names').value.trim();
+    if (!namesText) continue; // 空行跳过
+    const names = namesText.split(/[\/／]/).map(s => s.trim()).filter(Boolean);
+    if (names.length === 0) continue;
+    const weight = parseInt(tr.querySelector('.cs-weight').value);
+    const length = parseInt(tr.querySelector('.cs-length').value);
+    const width  = parseInt(tr.querySelector('.cs-width').value);
+    const height = parseInt(tr.querySelector('.cs-height').value);
+    if ([weight, length, width, height].some(v => !Number.isFinite(v) || v <= 0)) {
+      showToast(`品类"${names[0]}"的重量/尺寸必须是正整数`, 'error');
+      return;
+    }
+    const aliases = tr.querySelector('.cs-aliases').value
+      .split(',').map(s => s.trim()).filter(Boolean);
+    rows.push({ names, weight, length, width, height, aliases });
+  }
+  try {
+    const r = await apiRequest('/category-specs', {
+      method: 'POST',
+      body: JSON.stringify({ version: 1, categories: rows })
+    });
+    if (r.success) {
+      showToast(`已保存 ${r.count} 个品类`);
+      categorySpecsState.categories = rows;
+    } else {
+      showToast(r.message || '保存失败', 'error');
+    }
+  } catch (e) {
+    showToast('保存失败: ' + (e.message || ''), 'error');
   }
 }
 

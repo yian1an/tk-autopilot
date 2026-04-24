@@ -5,9 +5,10 @@
 const { sleep, progress, clickTab, checkForSuccess, dismissSuccessDialogs } = require('./helpers');
 const { setCountryStock99 } = require('./step8-countries');
 
-async function step10OtherShops(page) {
+async function step10OtherShops(page, params = {}) {
+  const stock = params.stock ?? 99;
   progress(9, '设置其他店铺...');
-  console.log('[上品] 步骤10: 其他店铺');
+  console.log('[上品] 步骤10: 其他店铺, stock=' + stock);
 
   // ── 10.1 点"店铺模式" ──
   const shopModePos = await page.evaluate(() => {
@@ -180,7 +181,7 @@ async function step10OtherShops(page) {
     }
 
     // 设置国家库存（失败直接报错，不吞异常）
-    await setCountryStock99(page);
+    await setCountryStock99(page, stock);
     await sleep(1500);
 
     // 点"保存修改"（不是"保存并同步"）— 先 scrollIntoView 防止被底部栏遮挡

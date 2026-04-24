@@ -4,7 +4,12 @@
  */
 const { sleep, progress, clickTab, cleanShopNameFromText } = require('./helpers');
 
-async function step3CleanTitle(page) {
+const DEFAULT_DESC = 'All products in this store are shipped from China, with an estimated delivery time of about 12 days. If you have any questions, please contact customer service. Thank you~';
+
+async function step3CleanTitle(page, params = {}) {
+  const defaultDesc = (typeof params.defaultDesc === 'string' && params.defaultDesc.trim())
+    ? params.defaultDesc
+    : DEFAULT_DESC;
   progress(3, '清理标题和描述...');
   console.log('[上品] 步骤3: 清理标题和描述');
 
@@ -135,8 +140,7 @@ async function step3CleanTitle(page) {
       // 3b: 无内容 → 跳过清理
       console.log('[上品] 3b 描述为空白，跳过清理');
 
-      // 3c: 填入默认描述
-      const defaultDesc = 'All products in this store are shipped from China, with an estimated delivery time of about 12 days. If you have any questions, please contact customer service. Thank you~';
+      // 3c: 填入默认描述（来自 params.defaultDesc，默认英文模板）
       await page.evaluate((args) => {
         const { iframeId, html } = args;
         for (const iframe of document.querySelectorAll('iframe')) {

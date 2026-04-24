@@ -2336,7 +2336,69 @@ body::before {
   color: var(--accent-red);
   background: rgba(239,68,68,0.08);
 }
+.ms-step-btn.ms-step-warn {
+  border-color: #f59e0b;
+  color: #b45309;
+  background: rgba(245,158,11,0.1);
+}
 @keyframes ms-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.6; }
 }
+/* ── 妙手上品 参数设置 ── */
+.ms-params {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--bg-secondary, rgba(0,0,0,0.03));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ms-params > summary {
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--text-primary);
+  list-style: none;
+}
+.ms-params > summary::before { content: '▶ '; font-size: 10px; color: var(--text-secondary); }
+.ms-params[open] > summary::before { content: '▼ '; }
+.ms-params-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+}
+.ms-params-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ms-params-grid input[type="number"],
+.ms-params textarea {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 13px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: inherit;
+}
+.ms-params-wm {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.ms-params-wm label {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.ms-params-desc { grid-column: 1 / -1; }
+.ms-params-desc textarea { resize: vertical; min-height: 52px; }

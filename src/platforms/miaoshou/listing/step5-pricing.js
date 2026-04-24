@@ -7,9 +7,11 @@
  */
 const { sleep, progress, clickTab, clearAndType } = require('./helpers');
 
-async function step5Pricing(page) {
+async function step5Pricing(page, params = {}) {
+  const priceMultiplier = String(params.priceMultiplier ?? 1.8);
+  const stock = String(params.stock ?? 99);
   progress(4, '设置定价和库存...');
-  console.log('[上品] 步骤4-5: 定价和库存');
+  console.log(`[上品] 步骤4-5: 定价和库存 (倍率=${priceMultiplier}, 库存=${stock})`);
 
   await clickTab(page, '销售属性');
   await sleep(1500);
@@ -202,8 +204,8 @@ async function step5Pricing(page) {
     throw new Error('步骤5a-倍数输入框未找到');
   }
 
-  await clearAndType(page, multiAfter.x, multiAfter.y, '1.8');
-  console.log('[上品] 5a.2 倍数 → 1.8');
+  await clearAndType(page, multiAfter.x, multiAfter.y, priceMultiplier);
+  console.log('[上品] 5a.2 倍数 →', priceMultiplier);
 
   // 5a.3 保留2位小数 radio（约定11：重新定位）
   // 不依赖 form-item label（label 文字可能不是"保留"/"小数"），
@@ -406,23 +408,22 @@ async function step5Pricing(page) {
   await page.keyboard.press('Meta+A').catch(() => {});
   await page.keyboard.press('Delete').catch(() => {});
   await sleep(200);
-  await page.keyboard.type('99', { delay: 50 });
+  await page.keyboard.type(stock, { delay: 50 });
   await sleep(800);
 
   // 读回验证：直接用 elementFromPoint 读刚才输入的 input（不重新搜索弹窗）
   const stockVal = await page.evaluate((pos) => {
     const el = document.elementFromPoint(pos.x, pos.y);
     if (!el) return null;
-    // elementFromPoint 可能命中 input 本身或其容器
     const inp = el.tagName === 'INPUT' ? el : el.querySelector('input');
     if (inp) return { value: inp.value, disabled: inp.disabled };
     return { error: 'no-input-at-point', tag: el.tagName, cls: el.className.toString().slice(0, 60) };
   }, { x: stockForm.inputPos.x, y: stockForm.inputPos.y });
   console.log('[上品] 5b.2 库存读回:', JSON.stringify(stockVal));
-  if (!stockVal || stockVal.value !== '99') {
+  if (!stockVal || stockVal.value !== stock) {
     await page.screenshot({ path: 'debug-listing-step5b-error-verify.png' }).catch(() => {});
     const detail = stockVal ? `value="${stockVal.value}" disabled=${stockVal.disabled}` : 'input未找到';
-    throw new Error(`步骤5b-库存输入验证失败: ${detail}`);
+    throw new Error(`步骤5b-库存输入验证失败（期望 ${stock}）: ${detail}`);
   }
 
   await page.screenshot({ path: 'debug-listing-step5b-2-stock-filled.png' }).catch(() => {});
