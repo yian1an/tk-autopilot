@@ -30,6 +30,11 @@ module.exports = {
       viewport: { width: 1280, height: 800 },
       args: ['--no-first-run', '--no-default-browser-check']
     };
+    // 用户在 .env 显式指定 Chrome 可执行文件路径时使用
+    if (process.env.CHROME_PATH) {
+      launchOpts.executablePath = process.env.CHROME_PATH;
+      console.log('[浏览器] 使用自定义 Chrome 路径:', process.env.CHROME_PATH);
+    }
     if (config.proxy) launchOpts.proxy = { server: config.proxy.server };
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, launchOpts);
     browserContext.on('close', () => {

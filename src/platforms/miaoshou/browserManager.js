@@ -34,7 +34,7 @@ module.exports = {
       config.proxy ? `(代理: ${config.proxy.host}:${config.proxy.port})` : '(直连)'
     );
     const launchOpts = {
-      channel: 'chrome',              // 使用系统安装的Chrome（Chromium无法正常渲染TinyMCE）
+      channel: 'chrome',              // 默认走 Playwright 自动定位的系统 Chrome（Mac/Windows/Linux 通用，Chromium 无法正常渲染 TinyMCE）
       headless: false,
       viewport: { width: 1400, height: 900 },
       args: [
@@ -48,6 +48,12 @@ module.exports = {
         '--hide-crash-restore-bubble',
       ]
     };
+    // 用户在 .env 显式指定 Chrome 可执行文件路径时优先使用（覆盖 channel 自动检测）
+    if (process.env.CHROME_PATH) {
+      launchOpts.executablePath = process.env.CHROME_PATH;
+      delete launchOpts.channel;
+      console.log('[妙手浏览器] 使用自定义 Chrome 路径:', process.env.CHROME_PATH);
+    }
     if (config.proxy) launchOpts.proxy = { server: config.proxy.server };
     browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, launchOpts);
     // 用户手动关闭整个浏览器窗口时，清空引用
