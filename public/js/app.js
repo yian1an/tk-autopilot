@@ -28,11 +28,11 @@ const CATEGORY_KEYWORDS = {
 };
 
 const TABS = {
-  discover: { icon: '\u{1F50D}', label: '智能选品', render: renderDiscover },
-  review:   { icon: '\u{1F4CB}', label: '审核面板', render: renderReview },
-  listing:  { icon: '\u{1F680}', label: '上品中心', render: renderListing },
-  rules:    { icon: '\u2699\uFE0F', label: '规则设置', render: renderRules },
-  stats:    { icon: '\u{1F4CA}', label: '数据报表', render: renderStats },
+  discover: { label: '智能选品', render: renderDiscover },
+  review:   { label: '审核面板', render: renderReview },
+  listing:  { label: '上品中心', render: renderListing },
+  rules:    { label: '规则设置', render: renderRules },
+  stats:    { label: '数据报表', render: renderStats },
 };
 
 // ===== Browser status =====
@@ -118,8 +118,42 @@ async function toggleBrowser() {
   return toggle1688();
 }
 
+// ===== Theme toggle =====
+// 初始 data-theme 由 index.html 的 inline <script> 设在 <html>（避免 FOUC）
+// 这里同步到 <body>，并绑定切换按钮 + 跟随系统变化
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  document.body.setAttribute('data-theme', theme);
+}
+function initThemeToggle() {
+  // 首次加载：把 html 上的初始值同步到 body
+  const cur = document.documentElement.getAttribute('data-theme') || 'light';
+  applyTheme(cur);
+
+  const btn = document.getElementById('btn-theme-toggle');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const c = document.body.getAttribute('data-theme') || 'light';
+      const next = c === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      try { localStorage.setItem('tk-theme', next); } catch {}
+    });
+  }
+  // 若用户没显式选过，跟随系统变化
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e) => {
+      if (localStorage.getItem('tk-theme')) return;
+      applyTheme(e.matches ? 'dark' : 'light');
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+  }
+}
+
 // ===== Init =====
 document.addEventListener('DOMContentLoaded', () => {
+  initThemeToggle();
   initNavigation();
   loadRules();
   switchTab('discover');
@@ -135,10 +169,18 @@ function initNavigation() {
 
 function switchTab(tab) {
   activeTab = tab;
-  document.querySelectorAll('.nav-item').forEach(item => {
-    item.classList.toggle('active', item.dataset.tab === tab);
+  const items = Array.from(document.querySelectorAll('.nav-item'));
+  let activeIdx = 0;
+  items.forEach((item, i) => {
+    const isActive = item.dataset.tab === tab;
+    item.classList.toggle('active', isActive);
+    if (isActive) activeIdx = i;
   });
-  document.getElementById('page-title').textContent = TABS[tab].label;
+  // 滑动指示器：写入 --indicator-index 让 CSS transition 自然过渡
+  const nav = document.querySelector('.bottom-nav');
+  if (nav) nav.style.setProperty('--indicator-index', activeIdx);
+  const titleEl = document.getElementById('page-title');
+  if (titleEl) titleEl.textContent = TABS[tab].label;
   TABS[tab].render(document.getElementById('main-content'));
 }
 
@@ -221,12 +263,12 @@ function renderDiscover(container) {
       <input class="search-input" id="search-keyword" type="text"
              placeholder="搜索1688商品关键词..." value="${discoverState.keyword}">
       <button class="btn btn-primary" id="btn-search">采集</button>
-      <button class="btn btn-ghost" id="btn-refresh" title="换一批">\u{1F504}</button>
+      <button class="btn btn-ghost" id="btn-refresh" title="换一批">换一批</button>
     </div>
     <div class="category-tags" id="category-tags">
       <div class="tag ${discoverState.category === '' ? 'active' : ''}" data-cat="">\u5168\u90E8</div>
       ${CATEGORIES.map(c => `<div class="tag ${discoverState.category === c ? 'active' : ''}" data-cat="${c}">${c}</div>`).join('')}
-      <div class="tag" data-cat="__recommend" style="border-color:var(--accent-orange);color:var(--accent-orange)">\u2728 \u63A8\u8350\u6D41</div>
+      <div class="tag ${discoverState.category === '__recommend' ? 'active' : ''}" data-cat="__recommend">\u63A8\u8350\u6D41</div>
     </div>
     <div id="product-list"></div>
     <div id="load-status"></div>
@@ -459,12 +501,12 @@ async function doMiaoshouFetch() {
       if (hotData.needBrowser) {
         if (listEl) listEl.innerHTML = `
           <div class="verification-prompt">
-            <div class="verification-icon">\u{1F310}</div>
+            
             <div class="verification-title">\u5999\u624B\u6D4F\u89C8\u5668\u672A\u542F\u52A8</div>
             <p class="verification-text">\u8BF7\u5148\u70B9\u51FB\u53F3\u4E0A\u89D2\u6309\u94AE\u542F\u52A8\u5999\u624B\u6D4F\u89C8\u5668\uFF0C\u5B8C\u6210\u767B\u5F55\u540E\u518D\u6293\u53D6</p>
           </div>`;
       } else {
-        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>${hotData.message}</p></div>`;
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><p>${hotData.message}</p></div>`;
       }
       miaoshouState.loading = false;
       if (btn) { btn.disabled = false; btn.textContent = '\u5F00\u59CB\u6293\u53D6'; }
@@ -484,7 +526,7 @@ async function doMiaoshouFetch() {
         clearInterval(pollTimer);
         showToast(title + ': ' + detail, 'error');
         updateMsProgressStep(7, 'error', title + ': ' + detail);
-        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><p>${title}: ${detail}</p><p style="margin-top:8px;font-size:13px;color:#888;">如确认无其它任务在跑，可调用 POST /api/reset-find-lock 重置锁后重试</p></div>`;
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon"></div><p>${title}: ${detail}</p><p style="margin-top:8px;font-size:13px;color:#888;">如确认无其它任务在跑，可调用 POST /api/reset-find-lock 重置锁后重试</p></div>`;
         miaoshouState.loading = false;
         if (btn) { btn.disabled = false; btn.textContent = '开始抓取'; }
       };
@@ -582,7 +624,7 @@ async function doMiaoshouFetch() {
 
   } catch (err) {
     clearInterval(pollTimer);
-    if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>抓取失败: ${err.message}</p></div>`;
+    if (listEl) listEl.innerHTML = `<div class="empty-state"><p>抓取失败: ${err.message}</p></div>`;
   }
 
   miaoshouState.loading = false;
@@ -611,7 +653,7 @@ function renderMiaoshouProducts() {
   if (!listEl) return;
   const products = miaoshouState.products;
   if (products.length === 0) {
-    listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u{1F50D}</div><p>\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u5546\u54C1</p></div>';
+    listEl.innerHTML = '<div class="empty-state"><p>\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u5546\u54C1</p></div>';
     return;
   }
 
@@ -623,7 +665,7 @@ function renderMiaoshouProducts() {
         <span class="ms-batch-label">全选</span>
       </label>
       <span class="ms-batch-count">已选 <strong id="ms-selected-count">0</strong> 个</span>
-      <button class="btn btn-collect btn-batch-collect" id="btn-batch-collect" disabled>\u{1F680} 批量采集</button>
+      <button class="btn btn-collect btn-batch-collect" id="btn-batch-collect" disabled>批量采集</button>
     </div>
   `;
 
@@ -723,7 +765,7 @@ async function doBatchCollect() {
     if (i < items.length - 1) await sleep(2000);
   }
 
-  if (btn) { btn.disabled = false; btn.textContent = '\u{1F680} 批量采集'; }
+  if (btn) { btn.disabled = false; btn.textContent = '批量采集'; }
   showToast(`批量采集完成：成功${success}个，失败${failed}个`);
   updateBatchSelection();
 }
@@ -810,7 +852,7 @@ function renderMiaoshouCard(product, index) {
           <img src="${product.imageUrl || '/images/placeholder.svg'}" alt="${product.title}" loading="lazy"
                referrerPolicy="no-referrer" onerror="handleImgError(this)"
                data-original-url="${product.imageUrl || ''}" data-product-id="${product.id}" data-retry="0">
-          <div class="zoom-hint">\u{1F50D}</div>
+          <div class="zoom-hint"></div>
         </div>
         <div class="ms-card-body">
           <div class="card-title">${product.title}</div>
@@ -828,7 +870,7 @@ function renderMiaoshouCard(product, index) {
       ${matchHtml}
       ${isAuto ? `
         <div class="ms-card-actions">
-          <button class="btn btn-collect btn-sm" data-id="${product.id}">\u{1F680} 一键采集</button>
+          <button class="btn btn-collect btn-sm" data-id="${product.id}">一键采集</button>
         </div>
       ` : ''}
     </div>
@@ -948,7 +990,7 @@ async function doSearch() {
 
   // 禁用刷新按钮
   const refreshBtn = document.getElementById('btn-refresh');
-  if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = '\u23F3'; }
+  if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = '加载中...'; }
 
   // Start polling progress
   let pollTimer = setInterval(async () => {
@@ -981,24 +1023,24 @@ async function doSearch() {
       if (data.needBrowser) {
         if (listEl) listEl.innerHTML = `
           <div class="verification-prompt">
-            <div class="verification-icon">\u{1F310}</div>
+            
             <div class="verification-title">浏览器未启动</div>
             <p class="verification-text">请先点击右上角"启动1688"按钮启动浏览器，完成登录后再搜索</p>
           </div>`;
       } else if (data.needVerification) {
         if (listEl) listEl.innerHTML = `
           <div class="verification-prompt">
-            <div class="verification-icon">\u26A0\uFE0F</div>
+            
             <div class="verification-title">需要验证</div>
             <p class="verification-text">请在1688浏览器窗口中完成登录/验证，然后点击重新搜索</p>
             <button class="btn btn-primary" onclick="doSearch()">重新搜索</button>
           </div>`;
       } else {
-        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>${data.message || '搜索失败'}</p></div>`;
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><p>${data.message || '搜索失败'}</p></div>`;
       }
       discoverState.loading = false;
       const rb = document.getElementById('btn-refresh');
-      if (rb) { rb.disabled = false; rb.textContent = '\u{1F504}'; }
+      if (rb) { rb.disabled = false; rb.textContent = '换一批'; }
       return;
     }
 
@@ -1011,7 +1053,7 @@ async function doSearch() {
     // 立即解锁，允许用户点刷新（视觉评分异步独立运行）
     discoverState.loading = false;
     const rbDone = document.getElementById('btn-refresh');
-    if (rbDone) { rbDone.disabled = false; rbDone.textContent = '\u{1F504}'; }
+    if (rbDone) { rbDone.disabled = false; rbDone.textContent = '换一批'; }
 
     // 视觉AI评分（受顶部开关控制）
     if (visionEnabled && discoverState.products.length > 0) {
@@ -1020,11 +1062,11 @@ async function doSearch() {
     return;
   } catch (err) {
     clearInterval(pollTimer);
-    if (listEl) listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u26A0\uFE0F</div><p>搜索失败，请稍后重试</p></div>';
+    if (listEl) listEl.innerHTML = '<div class="empty-state"><p>搜索失败，请稍后重试</p></div>';
   }
   discoverState.loading = false;
   const rb2 = document.getElementById('btn-refresh');
-  if (rb2) { rb2.disabled = false; rb2.textContent = '\u{1F504}'; }
+  if (rb2) { rb2.disabled = false; rb2.textContent = '换一批'; }
 }
 
 async function triggerVisionScoring(pollTimer) {
@@ -1065,7 +1107,7 @@ function renderProducts() {
 
   const products = discoverState.products;
   if (products.length === 0) {
-    listEl.innerHTML = '<div class="empty-state"><div class="empty-icon">\u{1F50D}</div><p>没有找到匹配的商品，试试其他关键词</p></div>';
+    listEl.innerHTML = '<div class="empty-state"><p>没有找到匹配的商品，试试其他关键词</p></div>';
     return;
   }
 
@@ -1157,7 +1199,7 @@ function renderProductCard(product, index) {
         <div class="card-price"><span class="currency">\u00A5</span>${product.price.toFixed(2)}</div>
         <div class="card-meta">
           <span class="sales">月销 ${formatSales(product.sales)}</span>
-          <span>\u2B50 ${product.rating}</span>
+          <span>评分 ${product.rating}</span>
         </div>
         <div class="card-supplier">${product.supplierName}</div>
         ${visionDetailHtml}
@@ -1299,20 +1341,20 @@ function renderReviewContent(container) {
   let html = `
     <div class="review-stats">
       <div class="review-stat">
-        <div class="review-stat-value pending">${s.pending}</div>
         <div class="review-stat-label">\u5F85\u5BA1\u6838</div>
+        <div class="review-stat-value pending">${s.pending}</div>
       </div>
       <div class="review-stat">
-        <div class="review-stat-value approved">${s.approved}</div>
         <div class="review-stat-label">\u5DF2\u901A\u8FC7</div>
+        <div class="review-stat-value approved">${s.approved}</div>
       </div>
       <div class="review-stat">
-        <div class="review-stat-value skipped">${s.skipped}</div>
         <div class="review-stat-label">\u5DF2\u8DF3\u8FC7</div>
+        <div class="review-stat-value skipped">${s.skipped}</div>
       </div>
       <div class="review-stat">
-        <div class="review-stat-value rate">${s.passRate}%</div>
         <div class="review-stat-label">\u901A\u8FC7\u7387</div>
+        <div class="review-stat-value rate">${s.passRate}%</div>
       </div>
     </div>
   `;
@@ -1320,11 +1362,14 @@ function renderReviewContent(container) {
   // 审美学习统计条
   if (aestheticStats.total > 0) {
     html += `
-      <div class="aesthetic-bar">
-        <div class="aesthetic-badge">审美学习 <span>${aestheticStats.total}</span></div>
+      <div class="aesthetic-bar aesthetic-stats-bar">
+        <span class="ms-badge">
+          <div class="aesthetic-badge">审美学习 <span>${aestheticStats.total}</span></div>
+        </span>
         <div class="aesthetic-detail">
-          通过均分 <strong>${aestheticStats.avgApprovedScore}</strong>
-          &nbsp;|&nbsp;跳过均分 <strong>${aestheticStats.avgSkippedScore}</strong>
+          <span class="ms-stat">通过均分 <strong>${aestheticStats.avgApprovedScore}</strong></span>
+          <span class="ms-divider"></span>
+          <span class="ms-stat">跳过均分 <strong>${aestheticStats.avgSkippedScore}</strong></span>
         </div>
         ${aestheticProfile ? `<div class="aesthetic-detail">${aestheticProfile.summary || ''}</div>` : ''}
       </div>
@@ -1335,7 +1380,7 @@ function renderReviewContent(container) {
     html += `
       <div class="panel">
         <div class="empty-state">
-          <div class="empty-icon">\u{1F4CB}</div>
+          
           <p>\u6682\u65E0\u5F85\u5BA1\u6838\u5546\u54C1\uFF0C\u53BB\u667A\u80FD\u9009\u54C1\u9875\u91C7\u96C6\u5427</p>
           <button class="btn btn-primary" style="margin-top:16px" onclick="switchTab('discover')">\u53BB\u91C7\u96C6</button>
         </div>
@@ -1395,7 +1440,7 @@ function renderPricingChips(pricing) {
     const profitClass = p.profitMargin >= 0 ? 'positive' : 'negative';
     return `
       <div class="pricing-chip">
-        <span class="pricing-flag">${p.flag}</span>
+        <span class="pricing-flag">${code}</span>
         <div class="pricing-detail">
           <span class="pricing-sell">${p.currency} ${p.sellingPrice.toFixed(2)}</span>
           <span class="pricing-profit ${profitClass}">\u5229\u6DA6 ${p.profitMargin.toFixed(0)}%</span>
@@ -1520,17 +1565,16 @@ async function renderListing(container) {
 function renderMiaoshouListingPanel() {
   const stepBtnsHtml = MS_STEPS.map(s => {
     const state = msStepStates[s.num] || 'pending';
-    let btnClass = 'btn btn-sm ms-step-btn';
-    let icon = '';
+    let btnClass = 'ms-step-btn';
     let extra = '';
-    if (state === 'done')    { btnClass += ' ms-step-done';    icon = '&check; '; }
-    else if (state === 'warn')    { btnClass += ' ms-step-warn';    icon = '&#9888; '; }
-    else if (state === 'running') { btnClass += ' ms-step-running'; icon = '&hellip; '; extra = ' disabled'; }
-    else if (state === 'error')   { btnClass += ' ms-step-error';   icon = '&times; '; }
+    if (state === 'done')         btnClass += ' ms-step-done';
+    else if (state === 'warn')    btnClass += ' ms-step-warn';
+    else if (state === 'running') { btnClass += ' ms-step-running'; extra = ' disabled'; }
+    else if (state === 'error')   btnClass += ' ms-step-error';
     if (miaoshouListingActive && state !== 'running') extra = ' disabled';
     const title = (state === 'warn' || state === 'error') && msStepErrors[s.num]
       ? ` title="${escapeHtml(msStepErrors[s.num])}"` : '';
-    return `<button class="${btnClass}" data-step="${s.num}"${extra}${title}>${icon}${s.num}. ${s.label}</button>`;
+    return `<button class="${btnClass}" data-step="${s.num}"${extra}${title}>${s.num}. ${s.label}</button>`;
   }).join('');
 
   // 错误信息显示
@@ -1558,7 +1602,7 @@ function renderMiaoshouListingPanel() {
   const wmOpts = listingParams.watermarkOptions || [];
   const paramsHtml = `
     <details class="ms-params"${msParamsOpen ? ' open' : ''}>
-      <summary>⚙️ 参数设置（默认值，页面刷新重置）</summary>
+      <summary>参数设置（默认值，页面刷新重置）</summary>
       <div class="ms-params-grid">
         <label>
           价格倍率
@@ -1791,7 +1835,7 @@ function renderListingContent(container) {
       <div class="panel">
         <div class="panel-header"><h3>\u4E0A\u54C1\u961F\u5217</h3></div>
         <div class="empty-state">
-          <div class="empty-icon">\u{1F680}</div>
+          
           <p>\u6682\u65E0\u5F85\u4E0A\u54C1\u5546\u54C1\uFF0C\u53BB\u5BA1\u6838\u9762\u677F\u901A\u8FC7\u5546\u54C1\u5427</p>
           <button class="btn btn-primary" style="margin-top:16px" onclick="switchTab('review')">\u53BB\u5BA1\u6838</button>
         </div>
@@ -1816,7 +1860,7 @@ function renderListingContent(container) {
         \u00A0\u00B7\u00A0上品中 <strong>${listingCount}</strong>
         \u00A0\u00B7\u00A0已上架 <strong>${listedCount}</strong>
       </span>
-      <button class="btn btn-sm btn-ghost" id="btn-listing-clear" style="margin-left:auto;color:var(--accent-red)">\u{1F5D1} 清空全部</button>
+      <button class="btn btn-sm btn-ghost" id="btn-listing-clear" style="margin-left:auto;color:var(--accent-red)">清空全部</button>
     </div>
   `;
 
@@ -1839,7 +1883,7 @@ function renderListingContent(container) {
   // Start button
   if (approvedCount > 0) {
     html += `<button class="btn btn-listing-start" id="btn-listing-start" ${listingInProgress ? 'disabled' : ''}>
-      ${listingInProgress ? '\u4E0A\u54C1\u4E2D...' : '\u{1F680} \u4E00\u952E\u4E0A\u54C1 (' + approvedCount + ' \u4E2A\u5546\u54C1)'}
+      ${listingInProgress ? '\u4E0A\u54C1\u4E2D...' : '\u4E00\u952E\u4E0A\u54C1 (' + approvedCount + ' \u4E2A\u5546\u54C1)'}
     </button>`;
   }
 
@@ -1954,26 +1998,26 @@ function renderListingCard(item) {
           </div>
         </div>
       </div>
-      <div class="listing-markets">
+      <div class="listing-markets country-grid">
         ${markets.map(code => {
           const p = pricing[code];
           if (!p) return '';
           const profitClass = p.profitMargin >= 0 ? 'positive' : 'negative';
           return `
-            <div class="market-chip selected" data-market="${code}">
-              <span class="market-chip-flag">${p.flag}</span>
-              <div class="market-chip-info">
-                <span class="market-chip-price">${p.currency} ${p.sellingPrice.toFixed(2)}</span>
+            <div class="market-chip country-badge selected" data-market="${code}">
+              <span class="market-chip-flag country-code">${code}</span>
+              <div class="market-chip-info country-pricing">
+                <span class="market-chip-price"><span class="currency">${p.currency}</span>${p.sellingPrice.toFixed(2)}</span>
                 <span class="market-chip-profit ${profitClass}">\u5229\u6DA6 ${p.profitMargin.toFixed(0)}%</span>
               </div>
-              <span class="market-chip-check">\u2713</span>
+              <span class="market-chip-check"><svg class="ic-check-circle" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
             </div>
           `;
         }).join('')}
       </div>
       <div class="listing-card-actions">
-        ${item.source_url ? `<button class="btn btn-collect btn-collect-1688" data-url="${item.source_url}">\u{1F680} 一键采集到妙手</button>` : ''}
-        <button class="btn btn-listing-delete" data-id="${item.id}" title="删除">\u{1F5D1} 删除</button>
+        ${item.source_url ? `<button class="btn btn-collect btn-collect-1688" data-url="${item.source_url}">一键采集到妙手</button>` : ''}
+        <button class="btn btn-listing-delete" data-id="${item.id}" title="删除">删除</button>
       </div>
     </div>
   `;
@@ -2377,20 +2421,20 @@ function renderStats(container) {
     <div class="panel">
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-value">0</div>
           <div class="stat-label">\u5DF2\u91C7\u96C6</div>
-        </div>
-        <div class="stat-card">
           <div class="stat-value">0</div>
+        </div>
+        <div class="stat-card">
           <div class="stat-label">\u5DF2\u4E0A\u67B6</div>
+          <div class="stat-value">0</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">0%</div>
           <div class="stat-label">\u901A\u8FC7\u7387</div>
+          <div class="stat-value">0%</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">$0</div>
           <div class="stat-label">\u9884\u4F30\u5229\u6DA6</div>
+          <div class="stat-value">$0</div>
         </div>
       </div>
     </div>`;

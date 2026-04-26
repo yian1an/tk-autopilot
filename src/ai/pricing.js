@@ -14,7 +14,6 @@ const config = require('../../config/default.json');
 const MARKETS = {
   MY: {
     name: '马来西亚',
-    flag: '\u{1F1F2}\u{1F1FE}',
     currency: 'RM',
     exchangeRate: 0.65,      // 1 CNY ≈ 0.65 MYR
     commissionRate: 0.05,    // TikTok Shop 佣金 5%
@@ -22,7 +21,6 @@ const MARKETS = {
   },
   TH: {
     name: '泰国',
-    flag: '\u{1F1F9}\u{1F1ED}',
     currency: '\u0E3F',
     exchangeRate: 4.90,      // 1 CNY ≈ 4.90 THB
     commissionRate: 0.05,
@@ -30,7 +28,6 @@ const MARKETS = {
   },
   SG: {
     name: '新加坡',
-    flag: '\u{1F1F8}\u{1F1EC}',
     currency: 'S$',
     exchangeRate: 0.19,      // 1 CNY ≈ 0.19 SGD
     commissionRate: 0.06,
@@ -58,8 +55,8 @@ function calculatePricing(costPriceCNY, markup) {
     const profitMargin = sellingPrice > 0 ? (profit / sellingPrice) * 100 : 0;
 
     result[code] = {
+      code,
       market: market.name,
-      flag: market.flag,
       currency: market.currency,
       costInLocal: Number(costInLocal.toFixed(2)),
       sellingPrice: Number(sellingPrice.toFixed(2)),

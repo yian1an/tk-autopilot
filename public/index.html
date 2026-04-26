@@ -3,24 +3,30 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0a0e17">
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>TK Autopilot - TikTok Shop 智能选品系统</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css">
+  <!-- 主题初始化：避免闪屏（在页面渲染前设定 data-theme） -->
+  <script>
+    (function(){
+      try {
+        var saved = localStorage.getItem('tk-theme');
+        var prefer = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', saved || prefer);
+      } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
+    })();
+  </script>
 </head>
 <body>
   <div class="app">
     <!-- Header -->
     <header class="header">
       <div class="header-brand">
-        <div class="header-logo">TK</div>
-        <span class="header-title">Autopilot</span>
+        <span class="header-title">TK Autopilot</span>
       </div>
-      <span id="page-title">智能选品</span>
       <div class="header-actions">
         <button class="browser-btn" id="btn-vision" onclick="toggleVision()" title="视觉AI开关">
           <span class="browser-dot connected" id="vision-dot"></span>
@@ -34,34 +40,44 @@
           <span class="browser-dot" id="dot-miaoshou"></span>
           <span>妙手</span>
         </button>
+        <button class="theme-toggle" id="btn-theme-toggle" title="切换主题" aria-label="切换主题">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun"  viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
       </div>
     </header>
 
     <!-- Main Content -->
-    <main class="main" id="main-content">
-      <!-- 由 app.js 动态渲染 -->
+    <main class="main">
+      <div class="page-title-bar">
+        <h1 class="page-title" id="page-title">智能选品</h1>
+      </div>
+      <div id="main-content">
+        <!-- 由 app.js 动态渲染 -->
+      </div>
     </main>
 
     <!-- Bottom Navigation -->
     <nav class="bottom-nav">
+      <span class="nav-indicator" aria-hidden="true"></span>
       <div class="nav-item active" data-tab="discover">
-        <span class="nav-icon">🔍</span>
+        <span class="ic ic-search" aria-hidden="true"></span>
         <span class="nav-label">智能选品</span>
       </div>
       <div class="nav-item" data-tab="review">
-        <span class="nav-icon">📋</span>
+        <span class="ic ic-list" aria-hidden="true"></span>
         <span class="nav-label">审核面板</span>
       </div>
       <div class="nav-item" data-tab="listing">
-        <span class="nav-icon">🚀</span>
+        <span class="ic ic-rocket" aria-hidden="true"></span>
         <span class="nav-label">上品中心</span>
       </div>
       <div class="nav-item" data-tab="rules">
-        <span class="nav-icon">⚙️</span>
+        <span class="ic ic-gear" aria-hidden="true"></span>
         <span class="nav-label">规则设置</span>
       </div>
       <div class="nav-item" data-tab="stats">
-        <span class="nav-icon">📊</span>
+        <span class="ic ic-chart" aria-hidden="true"></span>
         <span class="nav-label">数据报表</span>
       </div>
     </nav>
