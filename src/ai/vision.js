@@ -1,5 +1,6 @@
 const axios = require('axios');
-const config = require('../../config/default.json');
+// 通过 configLoader 读取，env 注入后的 config 单例（不直接 require json）
+const { config } = require('../utils/configLoader');
 const aestheticLearning = require('./aestheticLearning');
 
 const API_KEY = config.qwen.apiKey;
@@ -19,12 +20,8 @@ async function imageToBase64(url) {
       'Referer': 'https://www.1688.com/',
       'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
     },
-    // 走HTTP代理
-    proxy: {
-      protocol: 'http',
-      host: '127.0.0.1',
-      port: 7897,
-    },
+    // 代理可选：HTTP_PROXY 设置时走代理，否则直连
+    proxy: config.proxy ? config.proxy.axios : false,
   });
   const base64 = Buffer.from(resp.data).toString('base64');
   const contentType = resp.headers['content-type'] || 'image/jpeg';

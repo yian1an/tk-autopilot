@@ -324,8 +324,20 @@ function bindModeSwitch(container) {
 // ===== Miaoshou Discover Mode =====
 function renderMiaoshouDiscover(container, modeSwitch) {
   const ms = miaoshouState;
-  const countries = ['马来西亚', '泰国', '新加坡'];
-  const categories = ['时尚配件', '美妆个护', '女装与女士内衣', '鞋靴', '珠宝与衍生品', '箱包', '居家日用', '母婴用品', '运动与户外', '食品饮料', '厨房用品', '手机与数码'];
+  // 16 个站点 — 与妙手页面 div.option-item 文字 100% 一致（顺序按妙手页面默认排序）
+  const countries = [
+    '美国', '日本', '越南', '泰国', '菲律宾', '马来西亚', '印度尼西亚', '英国',
+    '新加坡', '德国', '法国', '意大利', '西班牙', '墨西哥', '巴西', '沙特'
+  ];
+  // 32 个类目 — 与妙手页面 div.option-item 文字 100% 一致
+  const categories = [
+    '全部', '其他', '票务与代金券', '居家日用', '厨房用品', '家纺布艺', '家电',
+    '女装与女士内衣', '穆斯林时尚', '鞋靴', '美妆个护', '手机与数码', '电脑办公',
+    '宠物用品', '母婴用品', '运动与户外', '玩具和爱好', '家具', '五金工具',
+    '家装建材', '汽车与摩托车', '时尚配件', '食品饮料', '保健',
+    '图书&杂志&音频', '儿童时尚', '男装与男士内衣', '箱包', '虚拟商品',
+    '二手', '收藏品', '珠宝与衍生品'
+  ];
   const rankTypes = ['热销榜', '热推榜'];
   const timeRanges = ['天榜', '周榜', '月榜'];
 
@@ -340,7 +352,7 @@ function renderMiaoshouDiscover(container, modeSwitch) {
       </div>
       <div class="filter-row">
         <span class="filter-label">品类</span>
-        <div class="filter-options filter-options-scroll" id="ms-category">
+        <div class="filter-options" id="ms-category">
           ${categories.map(c => `<span class="filter-chip ${ms.category === c ? 'active' : ''}" data-val="${c}">${c}</span>`).join('')}
         </div>
       </div>
@@ -362,10 +374,10 @@ function renderMiaoshouDiscover(container, modeSwitch) {
           ${[20, 50, 100].map(n => `<span class="filter-chip ${ms.maxItems === n ? 'active' : ''}" data-val="${n}">${n}条</span>`).join('')}
         </div>
       </div>
-      <button class="btn btn-primary" id="btn-ms-fetch" style="width:100%;margin-top:8px" ${ms.loading ? 'disabled' : ''}>
-        ${ms.loading ? '抓取中...' : '开始抓取'}
-      </button>
     </div>
+    <button class="btn btn-primary" id="btn-ms-fetch" ${ms.loading ? 'disabled' : ''}>
+      ${ms.loading ? '抓取中...' : '开始抓取'}
+    </button>
     <div id="ms-progress-panel"></div>
     <div id="ms-stats-bar"></div>
     <div id="product-list"></div>
@@ -2156,6 +2168,13 @@ function renderRules(container) {
         <div class="loading-overlay"><div class="spinner"></div>加载中...</div>
       </div>
     </div>
+
+    <div class="panel" style="margin-top:12px">
+      <div class="panel-header"><h3>API 配置</h3></div>
+      <div id="api-config-section" style="padding:16px 20px">
+        <div class="loading-overlay"><div class="spinner"></div>加载中...</div>
+      </div>
+    </div>
   `;
 
   // Checkbox toggle
@@ -2197,6 +2216,58 @@ function renderRules(container) {
   loadAestheticSection();
   // Load category-specs section
   loadCategorySpecsSection();
+  // Load API config status
+  loadApiConfigSection();
+}
+
+// API 配置状态展示（不展示 key 值，仅显示已配置/未配置 + 代理是否启用）
+async function loadApiConfigSection() {
+  const section = document.getElementById('api-config-section');
+  if (!section) return;
+  try {
+    const s = await apiRequest('/system/config-status');
+    const dot = (state) => {
+      const colors = {
+        configured: '#10B981',   // 绿
+        missing:    '#EF4444',   // 红
+        unused:     '#A1A1AA',   // 灰
+      };
+      return `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${colors[state]||'#A1A1AA'};margin-right:6px;vertical-align:middle"></span>`;
+    };
+    const stateLabel = (state) => ({
+      configured: '已配置',
+      missing:    '未配置',
+      unused:     '未启用',
+    }[state] || state);
+    const proxyText = s.proxyEnabled
+      ? `<span style="color:var(--success);font-weight:500">已启用</span> <span style="color:var(--text-tertiary);font-family:var(--font-mono);font-size:13px">${escapeHtml(s.proxy)}</span>`
+      : `<span style="color:var(--text-tertiary)">未启用（直连）</span>`;
+    section.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="color:var(--text-secondary);font-size:13px">Qwen-VL API Key</span>
+          <span style="font-size:13px;font-weight:500">${dot(s.qwen)}${stateLabel(s.qwen)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="color:var(--text-secondary);font-size:13px">DeepSeek API Key</span>
+          <span style="font-size:13px;font-weight:500">${dot(s.deepseek)}${stateLabel(s.deepseek)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="color:var(--text-secondary);font-size:13px">阿里巴巴分销 API</span>
+          <span style="font-size:13px;font-weight:500">${dot(s.alibaba)}${stateLabel(s.alibaba)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="color:var(--text-secondary);font-size:13px">HTTP 代理</span>
+          <span style="font-size:13px">${proxyText}</span>
+        </div>
+        <p style="margin-top:8px;padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-tertiary);line-height:1.6">
+          密钥从项目根目录的 <code style="font-family:var(--font-mono);background:var(--bg-surface);padding:1px 5px;border-radius:4px">.env</code> 文件读取（参见 <code style="font-family:var(--font-mono);background:var(--bg-surface);padding:1px 5px;border-radius:4px">.env.example</code>），出于安全考虑此处不显示具体值。
+        </p>
+      </div>
+    `;
+  } catch {
+    section.innerHTML = '<p style="color:var(--text-tertiary)">加载失败</p>';
+  }
 }
 
 async function loadAestheticSection() {

@@ -2230,4 +2230,81 @@ router.post('/miaoshou/list-product', async (req, res) => {
   }
 });
 
+// ── 系统配置状态（仅展示用，不暴露 key 值）──────────────────
+const { getStatus: getConfigStatus } = require('../utils/configLoader');
+router.get('/system/config-status', (req, res) => {
+  res.json(getConfigStatus());
+});
+
+// ── 一次性诊断：拉取妙手热销榜页面的真实国家/品类下拉项 ─────
+// 用法：
+//   1. 启动服务后，在前端点"打开妙手浏览器"+登录
+//   2. 浏览器手动导航到 erp.91miaoshou.com 选品-热销榜页面
+//   3. curl http://localhost:3000/api/miaoshou/list-options
+// 返回：{ groups: { 站点:[...], 类目:[...] }, allOptions: [...] }
+router.get('/miaoshou/list-options', async (req, res) => {
+  try {
+    const ctx = await miaoshouBrowser.getBrowser();
+    if (!ctx) return res.status(400).json({ error: true, message: '妙手浏览器未启动' });
+    const pages = ctx.pages().filter(p => !p.isClosed());
+    const page = pages.find(p => p.url().includes('selecting_products') || p.url().includes('91miaoshou')) || pages[0];
+    if (!page) return res.status(400).json({ error: true, message: '未找到妙手页面' });
+
+    const data = await page.evaluate(() => {
+      const items = document.querySelectorAll('div.option-item');
+      const allOptions = [];
+      const groups = {};
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        // 取 item 内所有 span 的文字
+        const spans = Array.from(item.querySelectorAll('span'))
+          .map(s => (s.textContent || '').trim())
+          .filter(t => t && t.length < 60);
+        const text = spans[0] || '';
+
+        // 向上找最近的 row 容器，查它前面的 label
+        // 妙手 DOM 经验：row 容器通常是 .filter-row / .option-row，
+        // 内部有一个 label 元素标注 "站点" / "类目" / "榜单" / "时间" 等
+        let parentLabel = '';
+        let cursor = item.parentElement;
+        for (let depth = 0; depth < 8 && cursor; depth++) {
+          // 找当前层级的兄弟或子里有没有"标题"性质的文字（短、非 option-item 内）
+          const candidates = cursor.querySelectorAll(':scope > *:not(.option-item):not(.option-list)');
+          for (const c of candidates) {
+            const t = (c.textContent || '').trim();
+            // 通常 label 是单一短词："站点" / "类目" / "榜单" / "时间" / "数量" / "价格" / "销量"
+            if (t && t.length <= 6 && !/[\d.%¥$]/.test(t) && !c.contains(item)) {
+              parentLabel = t;
+              break;
+            }
+          }
+          if (parentLabel) break;
+          cursor = cursor.parentElement;
+        }
+
+        allOptions.push({ index: i, text, spans, parentLabel });
+
+        if (parentLabel) {
+          if (!groups[parentLabel]) groups[parentLabel] = [];
+          if (text && !groups[parentLabel].includes(text)) groups[parentLabel].push(text);
+        }
+      }
+
+      return {
+        url: location.href,
+        title: document.title,
+        totalOptions: items.length,
+        groups,
+        allOptions,
+      };
+    });
+
+    res.json({ success: true, ...data });
+  } catch (err) {
+    logger.error('miaoshou list-options 失败', err);
+    res.status(500).json({ error: true, message: err.message });
+  }
+});
+
 module.exports = router;

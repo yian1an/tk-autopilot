@@ -4,6 +4,7 @@ chromium.use(StealthPlugin());
 const path = require('path');
 const os = require('os');
 const progressManager = require('../../shared/progressManager');
+const { config } = require('../../utils/configLoader');
 
 const USER_DATA_DIR = path.join(os.homedir(), '.tk-autopilot-1688-data');
 let browserContext = null;
@@ -23,13 +24,14 @@ module.exports = {
       }
     }
 
-    console.log('[浏览器] 正在启动...');
-    browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, {
+    console.log('[浏览器] 正在启动...', config.proxy ? `(代理: ${config.proxy.host}:${config.proxy.port})` : '(直连)');
+    const launchOpts = {
       headless: false,
-      proxy: { server: 'http://127.0.0.1:7897' },
       viewport: { width: 1280, height: 800 },
       args: ['--no-first-run', '--no-default-browser-check']
-    });
+    };
+    if (config.proxy) launchOpts.proxy = { server: config.proxy.server };
+    browserContext = await chromium.launchPersistentContext(USER_DATA_DIR, launchOpts);
     browserContext.on('close', () => {
       console.log('[浏览器] 1688浏览器已关闭');
       browserContext = null;

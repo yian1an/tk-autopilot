@@ -8,6 +8,13 @@
  * - 初始化数据库连接
  */
 
+// 1. 加载 .env（必须在 require 任何业务模块之前）
+require('dotenv').config();
+
+// 2. 注入 env → config 单例 + 启动前校验必需环境变量
+const { validateOnBoot } = require('./src/utils/configLoader');
+validateOnBoot();
+
 const express = require('express');
 const path = require('path');
 const cors = require('cors');

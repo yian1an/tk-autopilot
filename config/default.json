@@ -3,9 +3,9 @@
     "port": 3000
   },
   "alibaba": {
-    "appKey": "8900788",
-    "appSecret": "HpPDi5Yp3Wh",
-    "accessToken": "e8627ec1-c361-4f61-88b5-589af515fa65",
+    "appKey": "",
+    "appSecret": "",
+    "accessToken": "",
     "apiUrl": "https://gw.open.1688.com/openapi"
   },
   "pricing": {
@@ -16,15 +16,14 @@
   "rpa": {
     "headless": true,
     "slowMo": 100,
-    "timeout": 30000,
-    "proxy": "127.0.0.1:7897"
+    "timeout": 30000
   },
   "ai": {
     "minFilterScore": 60,
     "maxCompetitors": 50
   },
   "qwen": {
-    "apiKey": "sk-32886be30bbe4a35bfe6344865cc04c2",
+    "apiKey": "",
     "model": "qwen3-vl-flash",
     "apiUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
   }

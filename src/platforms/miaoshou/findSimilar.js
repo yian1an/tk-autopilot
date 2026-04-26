@@ -1,7 +1,6 @@
 const progressManager = require('../../shared/progressManager');
 const axios = require('axios');
-const path = require('path');
-const config = require(path.join(__dirname, '../../../config/default.json'));
+const { config } = require('../../utils/configLoader');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -17,7 +16,8 @@ async function imageToBase64(url) {
       'Referer': 'https://www.1688.com/',
       'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
     },
-    proxy: { protocol: 'http', host: '127.0.0.1', port: 7897 },
+    // 代理可选：HTTP_PROXY 设置时走代理，否则直连
+    proxy: config.proxy ? config.proxy.axios : false,
   });
   const base64 = Buffer.from(resp.data).toString('base64');
   const contentType = resp.headers['content-type'] || 'image/jpeg';

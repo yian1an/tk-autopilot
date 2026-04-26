@@ -1952,9 +1952,9 @@ body::before { content: none; }
 }
 .filter-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;        /* chip wrap 多行时 label 顶对齐而非垂直居中 */
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: var(--space-4);  /* 16px */
 }
 .filter-row:last-of-type {
   margin-bottom: 0;
@@ -1965,19 +1965,13 @@ body::before { content: none; }
   color: var(--text-secondary);
   min-width: 36px;
   flex-shrink: 0;
+  padding-top: 4px;               /* 与 chip 视觉中线对齐 (chip 24 - label 16) / 2 */
 }
 .filter-options {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
-.filter-options-scroll {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-.filter-options-scroll::-webkit-scrollbar { display: none; }
 .filter-chip {
   padding: 4px 12px;
   font-size: 11px;
@@ -1989,6 +1983,7 @@ body::before { content: none; }
   cursor: pointer;
   transition: all 0.2s;
   user-select: none;
+  white-space: nowrap;
 }
 .filter-chip:hover {
   border-color: var(--accent);
@@ -3613,10 +3608,10 @@ body::before { content: none; }
 
 /* === A. main content 底部留出 120px，避免被底部浮动导航遮挡 === */
 .main {
-  padding-bottom: 120px !important;
+  padding-bottom: 160px !important;
 }
 @media (max-width: 768px) {
-  .main { padding-bottom: 120px !important; }
+  .main { padding-bottom: 160px !important; }
 }
 
 /* === B. 商品卡 3 段视觉收紧 + 淡化 divider === */
@@ -4008,4 +4003,30 @@ body::before { content: none; }
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
   border-color: var(--text-secondary);
+}
+
+
+/* ============================================
+   UI v14 — 妙手热销"开始抓取"按钮 fixed 定位
+   ============================================ */
+
+/* 按钮固定在视口底部、底部导航之上，不随页面滚动 */
+#btn-ms-fetch {
+  position: fixed;
+  bottom: 96px;                      /* 底部导航 64px + 32px 缓冲 */
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 1136px;                 /* 与 .main 内容区宽度一致 */
+  width: calc(100% - 64px);          /* 减去 .main 左右 padding 32×2 */
+  z-index: 50;                       /* 高于内容；底部导航 z-index=200 不冲突 */
+  height: 44px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* 移动端 .main padding 是 16px → 按钮宽度跟随 */
+@media (max-width: 768px) {
+  #btn-ms-fetch {
+    width: calc(100% - 32px);
+  }
 }
