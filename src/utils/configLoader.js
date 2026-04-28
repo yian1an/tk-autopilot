@@ -66,7 +66,7 @@ function validateOnBoot() {
   console.error('    2. 编辑 .env 填入你的 API Key');
   console.error('    3. 重新启动服务：node server.js');
   console.error('\n  Qwen API Key 申请地址：');
-  console.error('    https://dashscope.console.aliyun.com/apiKey');
+  console.error('    https://bailian.console.aliyun.com/cn-beijing?tab=model#/api-key');
   console.error('══════════════════════════════════════════════════\n');
   process.exit(1);
 }

@@ -1538,7 +1538,8 @@ const MS_STEPS = [
 // 每个步骤的状态：'pending' | 'running' | 'done' | 'error' | 'warn'
 let msStepStates = {};
 let msStepErrors = {};  // step → error 或 warning 文字
-let msProductIndex = 0;
+// 用户面向的商品行号（1-indexed，符合直觉）；发给后端前 -1 转 0-indexed
+let msProductIndex = 1;
 
 // 上品参数（页面刷新重置为默认）
 const MS_WATERMARK_ALL = ['去除水印', '去除logo', '去除文字'];
@@ -1646,9 +1647,11 @@ function renderMiaoshouListingPanel() {
           <button class="btn btn-primary btn-sm" id="btn-ms-nav">打开妙手采集箱</button>
           <div style="display:flex;align-items:center;gap:4px">
             <label style="font-size:13px;color:var(--text-secondary)">商品行号:</label>
-            <input type="number" id="ms-product-index" value="${msProductIndex}" min="0" max="50"
+            <input type="number" id="ms-product-index" value="${msProductIndex}" min="1" max="50"
               style="width:60px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px"
-              ${miaoshouListingActive ? 'disabled' : ''}>
+              ${miaoshouListingActive ? 'disabled' : ''}
+              title="1=第一个商品，2=第二个，依次类推">
+            <span style="font-size:11px;color:var(--text-tertiary);white-space:nowrap">1=第一个，2=第二个，依次类推</span>
           </div>
           <label style="font-size:13px;display:flex;align-items:center;gap:4px;cursor:pointer;margin-left:8px">
             <input type="checkbox" id="ms-auto-mode" ${miaoshouListingAutoMode ? 'checked' : ''} ${miaoshouListingActive ? 'disabled' : ''}>
@@ -1692,7 +1695,16 @@ function bindMiaoshouListingEvents() {
   // 商品行号 — 输入时持久化到变量，防止面板刷新丢失
   const idxInput = document.getElementById('ms-product-index');
   if (idxInput) {
-    idxInput.addEventListener('input', () => { msProductIndex = parseInt(idxInput.value) || 0; });
+    idxInput.addEventListener('input', () => {
+      // 1-indexed：用户输入 0 或非法值统一夹到 1
+      const v = parseInt(idxInput.value);
+      msProductIndex = (Number.isFinite(v) && v >= 1) ? v : 1;
+    });
+    // 失焦时若输入框残留 0 / 空，回写显示为 1，避免视觉残留
+    idxInput.addEventListener('blur', () => {
+      if (msProductIndex < 1) msProductIndex = 1;
+      idxInput.value = String(msProductIndex);
+    });
   }
 
   // 重置按钮
@@ -1756,7 +1768,8 @@ async function msRunSingleStep(stepNum) {
   msStepErrors[stepNum] = '';
   msRefreshPanel();
 
-  const idx = msProductIndex;
+  // 用户面向 1-indexed → 后端 0-indexed
+  const idx = Math.max(0, msProductIndex - 1);
   try {
     const r = await apiRequest(`/listing/step/${stepNum}`, {
       method: 'POST',
@@ -1786,7 +1799,8 @@ async function msRunAutoFrom(startStep) {
   if (miaoshouListingActive) return;
   miaoshouListingActive = true;
 
-  const idx = msProductIndex;
+  // 用户面向 1-indexed → 后端 0-indexed
+  const idx = Math.max(0, msProductIndex - 1);
   const startIdx = MS_STEPS.findIndex(s => s.num === startStep);
 
   for (let i = startIdx; i < MS_STEPS.length; i++) {
