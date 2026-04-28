@@ -18,3 +18,6 @@ public/images/products/
 
 # Claude Code 本地配置（含开发者本机路径，不应入仓库）
 .claude/
+
+# 开发参考文档（含大文件，不入仓库）
+上品步骤/
